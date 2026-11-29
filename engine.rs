@@ -53,7 +53,7 @@ impl Rng {
 }
 
 // ============================================================================
-// 2. LUAU LEXER
+// 2. LUAU LEXER (::, ->, type, continue, ... destekli)
 // ============================================================================
 #[derive(Clone, Debug, PartialEq)]
 enum Tok {
@@ -61,12 +61,12 @@ enum Tok {
     Num(f64),
     Str(String),
     Local, Function, If, Then, Elseif, Else, End, While, Do, For, In,
-    Return, Break, True, False, Nil, And, Or, Not, Repeat, Until,
+    Return, Break, Continue, True, False, Nil, And, Or, Not, Repeat, Until,
     Plus, Minus, Star, Slash, Percent, Caret, DotDot, Hash,
     EqEq, TildeEq, Lt, Le, Gt, Ge, Eq,
     PlusEq, MinusEq, StarEq, SlashEq, DotDotEq,
     LParen, RParen, LBrace, RBrace, LBracket, RBracket,
-    Comma, Semi, Dot, Colon, DotDotDot,
+    Comma, Semi, Dot, Colon, ColonColon, Arrow, Pipe, Amp, Question, DotDotDot,
     Eof,
 }
 
@@ -176,6 +176,7 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
                 "in" => Tok::In,
                 "return" => Tok::Return,
                 "break" => Tok::Break,
+                "continue" => Tok::Continue,
                 "true" => Tok::True,
                 "false" => Tok::False,
                 "nil" => Tok::Nil,
@@ -190,6 +191,8 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
             continue;
         }
         let two = if i + 1 < n { &bytes[i..i + 2] } else { b"" };
+        if two == b"::" { toks.push(Tok::ColonColon); i += 2; continue; }
+        if two == b"->" { toks.push(Tok::Arrow); i += 2; continue; }
         if two == b"==" { toks.push(Tok::EqEq); i += 2; continue; }
         if two == b"~=" { toks.push(Tok::TildeEq); i += 2; continue; }
         if two == b"<=" { toks.push(Tok::Le); i += 2; continue; }
@@ -223,6 +226,9 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
             b';' => Some(Tok::Semi),
             b'.' => Some(Tok::Dot),
             b':' => Some(Tok::Colon),
+            b'|' => Some(Tok::Pipe),
+            b'&' => Some(Tok::Amp),
+            b'?' => Some(Tok::Question),
             _ => None,
         };
         if let Some(t) = single {
@@ -237,7 +243,7 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
 }
 
 // ============================================================================
-// 3. LUAU AST & PARSER (Upvalue + ForIn + MultiReturn Destekli)
+// 3. LUAU AST & PARSER (--!strict Tip Sistemi + Metot + Continue + Vararg)
 // ============================================================================
 #[derive(Clone, Debug)]
 enum BinOp {
@@ -257,6 +263,7 @@ enum Expr {
     Num(f64),
     Str(String),
     Var(String),
+    Varargs,
     Bin(Box<Expr>, BinOp, Box<Expr>),
     Un(UnOp, Box<Expr>),
     Index(Box<Expr>, Box<Expr>),
@@ -264,7 +271,7 @@ enum Expr {
     Call(Box<Expr>, Vec<Expr>),
     MethodCall(Box<Expr>, String, Vec<Expr>),
     Table(Vec<(Option<Expr>, Expr)>),
-    Func(Vec<String>, Vec<Stmt>),
+    Func(Vec<String>, bool, Vec<Stmt>),
 }
 
 #[derive(Clone, Debug)]
@@ -287,8 +294,8 @@ enum Stmt {
     ForIn(Vec<String>, Vec<Expr>, Vec<Stmt>),
     Return(Vec<Expr>),
     Break,
-    LocalFunc(String, Vec<String>, Vec<Stmt>),
-    FuncDecl(String, Vec<String>, Vec<Stmt>),
+    Continue,
+    LocalFunc(String, Vec<String>, bool, Vec<Stmt>),
 }
 
 struct Parser {
@@ -303,6 +310,10 @@ impl Parser {
 
     fn peek(&self) -> &Tok {
         self.toks.get(self.pos).unwrap_or(&Tok::Eof)
+    }
+
+    fn peek_n(&self, offset: usize) -> &Tok {
+        self.toks.get(self.pos + offset).unwrap_or(&Tok::Eof)
     }
 
     fn next(&mut self) -> Tok {
@@ -330,6 +341,69 @@ impl Parser {
         }
     }
 
+    // Luau Tip İfadelerini Güvenle Atlar (type T = ..., : Type, :: Type)
+    fn skip_type(&mut self) -> Result<(), String> {
+        self.skip_type_atom()?;
+        while matches!(self.peek(), Tok::Pipe | Tok::Amp | Tok::Arrow) {
+            self.next();
+            self.skip_type_atom()?;
+        }
+        Ok(())
+    }
+
+    fn skip_type_atom(&mut self) -> Result<(), String> {
+        match self.peek().clone() {
+            Tok::LParen => {
+                self.next();
+                let mut depth = 1;
+                while depth > 0 && *self.peek() != Tok::Eof {
+                    match self.next() {
+                        Tok::LParen => depth += 1,
+                        Tok::RParen => depth -= 1,
+                        _ => {}
+                    }
+                }
+                if self.eat(&Tok::Arrow) {
+                    self.skip_type()?;
+                }
+            }
+            Tok::LBrace => {
+                self.next();
+                let mut depth = 1;
+                while depth > 0 && *self.peek() != Tok::Eof {
+                    match self.next() {
+                        Tok::LBrace => depth += 1,
+                        Tok::RBrace => depth -= 1,
+                        _ => {}
+                    }
+                }
+            }
+            Tok::DotDotDot => {
+                self.next();
+                self.skip_type_atom()?;
+            }
+            Tok::Ident(_) | Tok::Nil | Tok::True | Tok::False | Tok::Str(_) => {
+                self.next();
+                if self.eat(&Tok::Dot) {
+                    self.next();
+                }
+                if self.eat(&Tok::Lt) {
+                    let mut depth = 1;
+                    while depth > 0 && *self.peek() != Tok::Eof {
+                        match self.next() {
+                            Tok::Lt => depth += 1,
+                            Tok::Gt => depth -= 1,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        while self.eat(&Tok::Question) {}
+        Ok(())
+    }
+
     fn parse_block(&mut self, stop_on: &[Tok]) -> Result<Vec<Stmt>, String> {
         let mut stmts = Vec::new();
         while *self.peek() != Tok::Eof && !stop_on.contains(self.peek()) {
@@ -337,19 +411,32 @@ impl Parser {
             if *self.peek() == Tok::Eof || stop_on.contains(self.peek()) {
                 break;
             }
-            stmts.push(self.parse_stmt()?);
+            if let Some(s) = self.parse_stmt_opt()? {
+                stmts.push(s);
+            }
         }
         Ok(stmts)
     }
 
-    fn parse_params(&mut self) -> Result<Vec<String>, String> {
+    fn parse_params(&mut self) -> Result<(Vec<String>, bool), String> {
         self.expect(&Tok::LParen)?;
         let mut params = Vec::new();
+        let mut has_vararg = false;
         if *self.peek() != Tok::RParen {
             loop {
                 match self.next() {
-                    Tok::Ident(name) => params.push(name),
-                    Tok::DotDotDot => params.push("...".to_string()),
+                    Tok::Ident(name) => {
+                        params.push(name);
+                        if self.eat(&Tok::Colon) {
+                            self.skip_type()?;
+                        }
+                    }
+                    Tok::DotDotDot => {
+                        has_vararg = true;
+                        if self.eat(&Tok::Colon) {
+                            self.skip_type()?;
+                        }
+                    }
                     other => return Err(format!("Parametre ismi bekleniyordu: {:?}", other)),
                 }
                 if !self.eat(&Tok::Comma) {
@@ -358,11 +445,38 @@ impl Parser {
             }
         }
         self.expect(&Tok::RParen)?;
-        Ok(params)
+        if self.eat(&Tok::Colon) {
+            self.skip_type()?;
+        }
+        Ok((params, has_vararg))
     }
 
-    fn parse_stmt(&mut self) -> Result<Stmt, String> {
-        match self.peek().clone() {
+    fn parse_stmt_opt(&mut self) -> Result<Option<Stmt>, String> {
+        // `type Name = ...` veya `export type Name = ...`
+        if let Tok::Ident(s) = self.peek().clone() {
+            if s == "type" && matches!(self.peek_n(1), Tok::Ident(_)) && *self.peek_n(2) == Tok::Eq {
+                self.next();
+                self.next();
+                self.next();
+                self.skip_type()?;
+                return Ok(None);
+            }
+            if s == "export" {
+                if let Tok::Ident(s2) = self.peek_n(1) {
+                    if s2 == "type" {
+                        self.next();
+                        self.next();
+                        self.next();
+                        if self.eat(&Tok::Eq) {
+                            self.skip_type()?;
+                        }
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+
+        let stmt = match self.peek().clone() {
             Tok::Local => {
                 self.next();
                 if self.eat(&Tok::Function) {
@@ -370,15 +484,20 @@ impl Parser {
                         Tok::Ident(s) => s,
                         other => return Err(format!("Fonksiyon ismi bekleniyordu: {:?}", other)),
                     };
-                    let params = self.parse_params()?;
+                    let (params, has_vararg) = self.parse_params()?;
                     let body = self.parse_block(&[Tok::End])?;
                     self.expect(&Tok::End)?;
-                    return Ok(Stmt::LocalFunc(name, params, body));
+                    return Ok(Some(Stmt::LocalFunc(name, params, has_vararg, body)));
                 }
                 let mut names = Vec::new();
                 loop {
                     match self.next() {
-                        Tok::Ident(s) => names.push(s),
+                        Tok::Ident(s) => {
+                            names.push(s);
+                            if self.eat(&Tok::Colon) {
+                                self.skip_type()?;
+                            }
+                        }
                         other => return Err(format!("Değişken ismi bekleniyordu: {:?}", other)),
                     }
                     if !self.eat(&Tok::Comma) {
@@ -394,23 +513,43 @@ impl Parser {
                         }
                     }
                 }
-                Ok(Stmt::Local(names, exprs))
+                Stmt::Local(names, exprs)
             }
             Tok::Function => {
                 self.next();
-                let mut name = match self.next() {
+                let first = match self.next() {
                     Tok::Ident(s) => s,
                     other => return Err(format!("Fonksiyon ismi bekleniyordu: {:?}", other)),
                 };
-                while self.eat(&Tok::Dot) {
-                    if let Tok::Ident(part) = self.next() {
-                        name = format!("{}.{}", name, part);
+                let mut target = Expr::Var(first);
+                let mut is_method = false;
+                loop {
+                    if self.eat(&Tok::Dot) {
+                        let part = match self.next() {
+                            Tok::Ident(p) => p,
+                            other => return Err(format!("Alan ismi bekleniyordu: {:?}", other)),
+                        };
+                        target = Expr::Field(Box::new(target), part);
+                    } else if self.eat(&Tok::Colon) {
+                        let method = match self.next() {
+                            Tok::Ident(p) => p,
+                            other => return Err(format!("Metot ismi bekleniyordu: {:?}", other)),
+                        };
+                        target = Expr::Field(Box::new(target), method);
+                        is_method = true;
+                        break;
+                    } else {
+                        break;
                     }
                 }
-                let params = self.parse_params()?;
+                let (mut params, has_vararg) = self.parse_params()?;
+                if is_method {
+                    params.insert(0, "self".to_string());
+                }
                 let body = self.parse_block(&[Tok::End])?;
                 self.expect(&Tok::End)?;
-                Ok(Stmt::FuncDecl(name, params, body))
+                let lv = Self::expr_to_lvalue(target)?;
+                Stmt::Assign(lv, Expr::Func(params, has_vararg, body))
             }
             Tok::If => {
                 self.next();
@@ -431,7 +570,7 @@ impl Parser {
                     None
                 };
                 self.expect(&Tok::End)?;
-                Ok(Stmt::If(branches, else_body))
+                Stmt::If(branches, else_body)
             }
             Tok::While => {
                 self.next();
@@ -439,14 +578,14 @@ impl Parser {
                 self.expect(&Tok::Do)?;
                 let body = self.parse_block(&[Tok::End])?;
                 self.expect(&Tok::End)?;
-                Ok(Stmt::While(cond, body))
+                Stmt::While(cond, body)
             }
             Tok::Repeat => {
                 self.next();
                 let body = self.parse_block(&[Tok::Until])?;
                 self.expect(&Tok::Until)?;
                 let cond = self.parse_expr()?;
-                Ok(Stmt::Repeat(body, cond))
+                Stmt::Repeat(body, cond)
             }
             Tok::For => {
                 self.next();
@@ -454,6 +593,7 @@ impl Parser {
                     Tok::Ident(s) => s,
                     other => return Err(format!("For döngü değişkeni bekleniyordu: {:?}", other)),
                 };
+                if self.eat(&Tok::Colon) { self.skip_type()?; }
                 if self.eat(&Tok::Eq) {
                     let start = self.parse_expr()?;
                     self.expect(&Tok::Comma)?;
@@ -466,12 +606,15 @@ impl Parser {
                     self.expect(&Tok::Do)?;
                     let body = self.parse_block(&[Tok::End])?;
                     self.expect(&Tok::End)?;
-                    Ok(Stmt::ForNum(first_var, start, end, step, body))
+                    Stmt::ForNum(first_var, start, end, step, body)
                 } else {
                     let mut vars = vec![first_var];
                     while self.eat(&Tok::Comma) {
                         match self.next() {
-                            Tok::Ident(s) => vars.push(s),
+                            Tok::Ident(s) => {
+                                vars.push(s);
+                                if self.eat(&Tok::Colon) { self.skip_type()?; }
+                            }
                             other => return Err(format!("For-in değişkeni bekleniyordu: {:?}", other)),
                         }
                     }
@@ -486,7 +629,7 @@ impl Parser {
                     self.expect(&Tok::Do)?;
                     let body = self.parse_block(&[Tok::End])?;
                     self.expect(&Tok::End)?;
-                    Ok(Stmt::ForIn(vars, iters, body))
+                    Stmt::ForIn(vars, iters, body)
                 }
             }
             Tok::Return => {
@@ -500,12 +643,10 @@ impl Parser {
                         }
                     }
                 }
-                Ok(Stmt::Return(exprs))
+                Stmt::Return(exprs)
             }
-            Tok::Break => {
-                self.next();
-                Ok(Stmt::Break)
-            }
+            Tok::Break => { self.next(); Stmt::Break }
+            Tok::Continue => { self.next(); Stmt::Continue }
             _ => {
                 let expr = self.parse_suffixed()?;
                 match self.peek().clone() {
@@ -513,7 +654,7 @@ impl Parser {
                         self.next();
                         let rhs = self.parse_expr()?;
                         let lv = Self::expr_to_lvalue(expr)?;
-                        Ok(Stmt::Assign(lv, rhs))
+                        Stmt::Assign(lv, rhs)
                     }
                     Tok::PlusEq | Tok::MinusEq | Tok::StarEq | Tok::SlashEq | Tok::DotDotEq => {
                         let op_tok = self.next();
@@ -526,12 +667,13 @@ impl Parser {
                             Tok::SlashEq => BinOp::Div,
                             _ => BinOp::Concat,
                         };
-                        Ok(Stmt::CompoundAssign(lv, op, rhs))
+                        Stmt::CompoundAssign(lv, op, rhs)
                     }
-                    _ => Ok(Stmt::ExprStmt(expr)),
+                    _ => Stmt::ExprStmt(expr),
                 }
             }
-        }
+        };
+        Ok(Some(stmt))
     }
 
     fn expr_to_lvalue(e: Expr) -> Result<LValue, String> {
@@ -669,6 +811,10 @@ impl Parser {
         let mut expr = self.parse_primary()?;
         loop {
             match self.peek().clone() {
+                Tok::ColonColon => {
+                    self.next();
+                    self.skip_type()?;
+                }
                 Tok::Dot => {
                     self.next();
                     let field = match self.next() {
@@ -739,9 +885,13 @@ impl Parser {
             Tok::False => Ok(Expr::Bool(false)),
             Tok::Num(n) => Ok(Expr::Num(n)),
             Tok::Str(s) => Ok(Expr::Str(s)),
+            Tok::DotDotDot => Ok(Expr::Varargs),
             Tok::Ident(s) => Ok(Expr::Var(s)),
             Tok::LParen => {
                 let e = self.parse_expr()?;
+                while self.eat(&Tok::ColonColon) {
+                    self.skip_type()?;
+                }
                 self.expect(&Tok::RParen)?;
                 Ok(e)
             }
@@ -750,10 +900,10 @@ impl Parser {
                 self.parse_table()
             }
             Tok::Function => {
-                let params = self.parse_params()?;
+                let (params, has_vararg) = self.parse_params()?;
                 let body = self.parse_block(&[Tok::End])?;
                 self.expect(&Tok::End)?;
-                Ok(Expr::Func(params, body))
+                Ok(Expr::Func(params, has_vararg, body))
             }
             other => Err(format!("Beklenmeyen ifade: {:?}", other)),
         }
@@ -761,7 +911,7 @@ impl Parser {
 }
 
 // ============================================================================
-// 4. REGISTER-TABANLI VM BYTECODE DERLEYİCİSİ (UPVALUE + MULTIRET DESTEKLİ)
+// 4. REGISTER-TABANLI VM BYTECODE DERLEYİCİSİ
 // ============================================================================
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Op {
@@ -796,6 +946,9 @@ enum Op {
     Closure = 28,
     Return = 29,
     SetList = 30,
+    CallVararg = 31,
+    SelfCallVararg = 32,
+    IterPrep = 33,
 }
 
 #[derive(Clone, Debug)]
@@ -846,6 +999,7 @@ struct CompilerState {
     next_reg: usize,
     max_reg: usize,
     break_jumps: Vec<Vec<usize>>,
+    continue_jumps: Vec<Vec<usize>>,
 }
 
 impl CompilerState {
@@ -866,6 +1020,7 @@ impl CompilerState {
             next_reg,
             max_reg: next_reg,
             break_jumps: Vec::new(),
+            continue_jumps: Vec::new(),
         }
     }
 
@@ -1005,14 +1160,12 @@ impl CompilerStack {
                             let ar = self.cur().alloc_reg();
                             self.compile_expr_to(arg, ar);
                         }
-                        self.cur().emit(Op::CallMulti, base as i32, args.len() as i32, regs[0] as i32);
-                        // c parametresi kaç değer istendiğini sonraki instr veya b/c paketlemesiyle taşır;
-                        // basitlik için CallMulti sonrası kalan reg sayısı `names.len()` kadar MOVE veya
-                        // CallMulti'nin `c` değerini `regs[0]` yapıp hemen sonraki sabit uzunluk için `SetList` benzeri değil,
-                        // doğrudan `regs[0]`'dan itibaren `names.len()` register'a yazar:
-                        // `CallMulti(base, (nargs << 16) | nwant, first_dst)`!
-                        let last = self.cur().code.len() - 1;
-                        self.cur().code[last].b = ((args.len() as i32) << 16) | (names.len() as i32);
+                        self.cur().emit(
+                            Op::CallMulti,
+                            base as i32,
+                            ((args.len() as i32) << 16) | (names.len() as i32),
+                            regs[0] as i32,
+                        );
                         self.cur().free_to(base);
                         return;
                     }
@@ -1026,23 +1179,13 @@ impl CompilerStack {
                     }
                 }
             }
-            Stmt::LocalFunc(name, params, body) => {
+            Stmt::LocalFunc(name, params, _has_vararg, body) => {
                 let r = self.cur().alloc_reg();
                 self.cur().scopes.last_mut().unwrap().insert(name.clone(), r);
                 let proto = self.compile_func(params, body);
                 let p_idx = self.cur().protos.len() as i32;
                 self.cur().protos.push(proto);
                 self.cur().emit(Op::Closure, r as i32, p_idx, 0);
-            }
-            Stmt::FuncDecl(name, params, body) => {
-                let tmp = self.cur().alloc_reg();
-                let proto = self.compile_func(params, body);
-                let p_idx = self.cur().protos.len() as i32;
-                self.cur().protos.push(proto);
-                self.cur().emit(Op::Closure, tmp as i32, p_idx, 0);
-                let k = self.cur().add_const(Const::Str(name.clone()));
-                self.cur().emit(Op::SetGlobal, tmp as i32, k, 0);
-                self.cur().free_to(tmp);
             }
             Stmt::Assign(lv, rhs) => {
                 let tmp = self.cur().alloc_reg();
@@ -1119,11 +1262,19 @@ impl CompilerStack {
             Stmt::While(cond, body) => {
                 let loop_start = self.cur().code.len();
                 self.cur().break_jumps.push(Vec::new());
+                self.cur().continue_jumps.push(Vec::new());
                 let cr = self.cur().alloc_reg();
                 self.compile_expr_to(cond, cr);
                 let j_exit = self.cur().emit(Op::JmpIfNot, cr as i32, 0, 0);
                 self.cur().free_to(cr);
                 self.compile_block(body);
+                let cont_pc = self.cur().code.len() as i32;
+                if let Some(conts) = self.cur().continue_jumps.pop() {
+                    for cj in conts {
+                        self.cur().code[cj].a = (loop_start as i32) - (cj as i32) - 1;
+                    }
+                }
+                let _ = cont_pc;
                 let back_jmp = self.cur().emit(Op::Jmp, 0, 0, 0);
                 self.cur().code[back_jmp].a = (loop_start as i32) - (back_jmp as i32) - 1;
                 let end_pc = self.cur().code.len() as i32;
@@ -1137,7 +1288,14 @@ impl CompilerStack {
             Stmt::Repeat(body, cond) => {
                 let loop_start = self.cur().code.len();
                 self.cur().break_jumps.push(Vec::new());
+                self.cur().continue_jumps.push(Vec::new());
                 self.compile_block(body);
+                let cond_pc = self.cur().code.len() as i32;
+                if let Some(conts) = self.cur().continue_jumps.pop() {
+                    for cj in conts {
+                        self.cur().code[cj].a = cond_pc - (cj as i32) - 1;
+                    }
+                }
                 let cr = self.cur().alloc_reg();
                 self.compile_expr_to(cond, cr);
                 let j_back = self.cur().emit(Op::JmpIfNot, cr as i32, 0, 0);
@@ -1164,17 +1322,42 @@ impl CompilerStack {
                     self.cur().emit(Op::LoadK, r_step as i32, k1, 0);
                 }
 
+                // Negatif adım desteği (for i = #t, 1, -1 do)
+                let r_zero = self.cur().alloc_reg();
+                let k0 = self.cur().add_const(Const::Num(0.0));
+                self.cur().emit(Op::LoadK, r_zero as i32, k0, 0);
+
                 self.cur().scopes.push(HashMap::new());
                 self.cur().scopes.last_mut().unwrap().insert(var.clone(), r_idx);
                 self.cur().break_jumps.push(Vec::new());
+                self.cur().continue_jumps.push(Vec::new());
 
                 let loop_start = self.cur().code.len();
+                let r_is_neg = self.cur().alloc_reg();
+                self.cur().emit(Op::Lt, r_is_neg as i32, r_step as i32, r_zero as i32);
+                let j_neg = self.cur().emit(Op::JmpIfNot, r_is_neg as i32, 0, 0);
+                // step < 0 -> r_lim <= r_idx
                 let r_cond = self.cur().alloc_reg();
+                self.cur().emit(Op::Le, r_cond as i32, r_lim as i32, r_idx as i32);
+                let j_after_pos = self.cur().emit(Op::Jmp, 0, 0, 0);
+                let pos_pc = self.cur().code.len() as i32;
+                self.cur().code[j_neg].b = pos_pc - (j_neg as i32) - 1;
+                // step >= 0 -> r_idx <= r_lim
                 self.cur().emit(Op::Le, r_cond as i32, r_idx as i32, r_lim as i32);
+                let check_pc = self.cur().code.len() as i32;
+                self.cur().code[j_after_pos].a = check_pc - (j_after_pos as i32) - 1;
+
                 let j_exit = self.cur().emit(Op::JmpIfNot, r_cond as i32, 0, 0);
-                self.cur().free_to(r_cond);
+                self.cur().free_to(r_is_neg);
 
                 self.compile_block(body);
+
+                let step_pc = self.cur().code.len() as i32;
+                if let Some(conts) = self.cur().continue_jumps.pop() {
+                    for cj in conts {
+                        self.cur().code[cj].a = step_pc - (cj as i32) - 1;
+                    }
+                }
                 self.cur().emit(Op::Add, r_idx as i32, r_idx as i32, r_step as i32);
                 let j_back = self.cur().emit(Op::Jmp, 0, 0, 0);
                 self.cur().code[j_back].a = (loop_start as i32) - (j_back as i32) - 1;
@@ -1206,6 +1389,8 @@ impl CompilerStack {
                         self.cur().free_to(base);
                     } else {
                         self.compile_expr_to(&iters[0], r_f);
+                        // Luau genelleştirilmiş iterasyon: tablo verilmişse next, tbl, nil hazırla
+                        self.cur().emit(Op::IterPrep, r_f as i32, 0, 0);
                     }
                 } else {
                     self.compile_expr_to(&iters[0], r_f);
@@ -1221,6 +1406,7 @@ impl CompilerStack {
                     v_regs.push(vr);
                 }
                 self.cur().break_jumps.push(Vec::new());
+                self.cur().continue_jumps.push(Vec::new());
 
                 let loop_start = self.cur().code.len();
                 let call_base = self.cur().alloc_reg();
@@ -1242,6 +1428,14 @@ impl CompilerStack {
 
                 self.cur().emit(Op::Move, r_var as i32, v_regs[0] as i32, 0);
                 self.compile_block(body);
+
+                let cont_pc = self.cur().code.len() as i32;
+                if let Some(conts) = self.cur().continue_jumps.pop() {
+                    for cj in conts {
+                        self.cur().code[cj].a = (loop_start as i32) - (cj as i32) - 1;
+                    }
+                }
+                let _ = cont_pc;
 
                 let j_back = self.cur().emit(Op::Jmp, 0, 0, 0);
                 self.cur().code[j_back].a = (loop_start as i32) - (j_back as i32) - 1;
@@ -1275,6 +1469,12 @@ impl CompilerStack {
                     top.push(j);
                 }
             }
+            Stmt::Continue => {
+                let j = self.cur().emit(Op::Jmp, 0, 0, 0);
+                if let Some(top) = self.cur().continue_jumps.last_mut() {
+                    top.push(j);
+                }
+            }
         }
     }
 
@@ -1295,6 +1495,11 @@ impl CompilerStack {
             }
             Expr::Str(s) => {
                 let k = self.cur().add_const(Const::Str(s.clone()));
+                self.cur().emit(Op::LoadK, dst as i32, k, 0);
+            }
+            Expr::Varargs => {
+                // Tek başına ifade olarak `...`
+                let k = self.cur().add_const(Const::Nil);
                 self.cur().emit(Op::LoadK, dst as i32, k, 0);
             }
             Expr::Var(name) => {
@@ -1388,24 +1593,36 @@ impl CompilerStack {
                 self.cur().emit(Op::GetTable, dst as i32, tr as i32, kr as i32);
             }
             Expr::Call(func, args) => {
+                let has_va = matches!(args.last(), Some(Expr::Varargs));
+                let fixed_n = if has_va { args.len() - 1 } else { args.len() };
                 let base = self.cur().alloc_reg();
                 self.compile_expr_to(func, base);
-                for arg in args {
+                for arg in &args[..fixed_n] {
                     let ar = self.cur().alloc_reg();
                     self.compile_expr_to(arg, ar);
                 }
-                self.cur().emit(Op::Call, base as i32, args.len() as i32, dst as i32);
+                if has_va {
+                    self.cur().emit(Op::CallVararg, base as i32, fixed_n as i32, dst as i32);
+                } else {
+                    self.cur().emit(Op::Call, base as i32, fixed_n as i32, dst as i32);
+                }
             }
             Expr::MethodCall(obj, method, args) => {
+                let has_va = matches!(args.last(), Some(Expr::Varargs));
+                let fixed_n = if has_va { args.len() - 1 } else { args.len() };
                 let base = self.cur().alloc_reg();
                 self.compile_expr_to(obj, base);
                 let _self_slot = self.cur().alloc_reg();
-                for arg in args {
+                for arg in &args[..fixed_n] {
                     let ar = self.cur().alloc_reg();
                     self.compile_expr_to(arg, ar);
                 }
                 let mk = self.cur().add_const(Const::Str(method.clone()));
-                self.cur().emit(Op::SelfCall, base as i32, mk, args.len() as i32);
+                if has_va {
+                    self.cur().emit(Op::SelfCallVararg, base as i32, mk, fixed_n as i32);
+                } else {
+                    self.cur().emit(Op::SelfCall, base as i32, mk, fixed_n as i32);
+                }
                 self.cur().emit(Op::Move, dst as i32, base as i32, 0);
             }
             Expr::Table(entries) => {
@@ -1425,7 +1642,7 @@ impl CompilerStack {
                     self.cur().free_to(vr);
                 }
             }
-            Expr::Func(params, body) => {
+            Expr::Func(params, _has_vararg, body) => {
                 let proto = self.compile_func(params, body);
                 let p_idx = self.cur().protos.len() as i32;
                 self.cur().protos.push(proto);
@@ -1480,7 +1697,7 @@ fn encrypt_bytes_hex(bytes: &[u8], key: u8, rng_seed: u32) -> String {
 
 fn serialize_proto(
     p: &Proto,
-    op_map: &[u8; 31],
+    op_map: &[u8; 34],
     str_key: u8,
     str_seed: u32,
     ins_key: i32,
@@ -1490,7 +1707,6 @@ fn serialize_proto(
     out.push('{');
     out.push_str(&format!("{},{},{{", p.num_params, p.max_regs));
 
-    // Sabit havuzu (hem string hem sayısal sabitler şifreli hex olarak gizlenir!)
     for (i, c) in p.consts.iter().enumerate() {
         if i > 0 { out.push(','); }
         match c {
@@ -1522,7 +1738,6 @@ fn serialize_proto(
     }
     out.push_str("},{");
 
-    // Komutlar (PC tabanlı XOR maskesiyle)
     for (pc, ins) in p.code.iter().enumerate() {
         if pc > 0 { out.push(','); }
         let mapped_op = op_map[ins.op as usize] as i32;
@@ -1531,14 +1746,12 @@ fn serialize_proto(
     }
     out.push_str("},{");
 
-    // İç içe protolar
     for (i, sub) in p.protos.iter().enumerate() {
         if i > 0 { out.push(','); }
         out.push_str(&serialize_proto(sub, op_map, str_key, str_seed, ins_key, encrypt_consts));
     }
     out.push_str("},{");
 
-    // Upvalue tanımları
     for (i, uv) in p.upvals.iter().enumerate() {
         if i > 0 { out.push(','); }
         out.push_str(&format!("{{{},{}}}", if uv.is_local { 1 } else { 0 }, uv.idx));
@@ -1561,20 +1774,18 @@ pub fn obfuscate_luau(src: &str, opts: ObfOptions) -> Result<(String, ObfStats),
 
     let mut rng = Rng::new(opts.seed);
 
-    // 31 gerçek opcode + 4 junk opcode için 35 benzersiz ID
     let mut pool: Vec<u8> = (10..=245).collect();
     rng.shuffle(&mut pool);
-    let mut op_map = [0u8; 31];
-    for i in 0..31 {
+    let mut op_map = [0u8; 34];
+    for i in 0..34 {
         op_map[i] = pool[i];
     }
-    let junk_ops = [pool[31], pool[32], pool[33], pool[34]];
+    let junk_ops = [pool[34], pool[35], pool[36], pool[37]];
 
     let str_key = rng.next_u8() | 1;
     let str_seed = rng.next_u32();
     let ins_key = (rng.next_u32() & 0x7FFF) as i32;
 
-    // Polimorfik değişken isimleri
     let v_vm = rng.gen_ident(8);
     let v_proto = rng.gen_ident(7);
     let v_env = rng.gen_ident(6);
@@ -1592,6 +1803,7 @@ pub fn obfuscate_luau(src: &str, opts: ObfOptions) -> Result<(String, ObfStats),
     let v_bxor = rng.gen_ident(6);
     let v_unpack = rng.gen_ident(7);
     let v_blob = rng.gen_ident(8);
+    let v_vargs = rng.gen_ident(6);
 
     let serialized = serialize_proto(
         &main_proto,
@@ -1603,7 +1815,7 @@ pub fn obfuscate_luau(src: &str, opts: ObfOptions) -> Result<(String, ObfStats),
     );
 
     let mut luau = String::new();
-    luau.push_str("--[[ God-Level Luau VM Obfuscator | Saf Rust Motoru ]]\n");
+    luau.push_str("--[[ God-Level Luau VM Obfuscator v3 | Saf Rust Motoru ]]\n");
     luau.push_str("return (function(...)\n");
 
     if opts.anti_tamper {
@@ -1620,24 +1832,21 @@ pub fn obfuscate_luau(src: &str, opts: ObfOptions) -> Result<(String, ObfStats),
     ));
     luau.push_str(&format!("local {unp}=table.unpack or unpack\n", unp = v_unpack));
 
-    // Hex + Rolling-XOR Sabit Çözücü (hem String hem Sayı çözer)
     luau.push_str(&format!(
         "local function {dec}(h) local k,s={k},{s} local out={{}} local n=1 for i=1,#h,2 do local byte=tonumber(string.sub(h,i,i+1),16) local m=(k+((n-1)*s)%256)%256 out[n]=string.char({bxor}(byte,m)) k=(k*73+41)%256 n=n+1 end return table.concat(out) end\n",
         dec = v_dec, k = str_key, s = str_seed | 1, bxor = v_bxor
     ));
 
-    // Sahte sabit havuzu (Decoy Constants - statik analizcileri şaşırtmak için)
     let decoy_hex = encrypt_bytes_hex(b"AuthToken_0x99F1_Verified", str_key, str_seed);
     luau.push_str(&format!("local _decoy_pool={{\"{}\"}}\n", decoy_hex));
-
     luau.push_str(&format!("local {blob}={ser}\n", blob = v_blob, ser = serialized));
 
-    // VM Yorumlayıcı (Upvalue + Multi-Return + Control-Flow Obfuscation)
     luau.push_str(&format!(
         "local function {vm}({pr},{ev},{uv},...)\n\
 local {rg}={{}}\n\
-local _args={{...}}\n\
+local _an=select('#',...) local _args={{...}}\n\
 for i=1,{pr}[1] do {rg}[i-1]=_args[i] end\n\
+local {va}={{n=math.max(0,_an-{pr}[1])}} for i=1,{va}.n do {va}[i]=_args[{pr}[1]+i] end\n\
 local {cs}={{}}\n\
 for i=1,#{pr}[3] do local e={pr}[3][i] if e[1]==0 then {cs}[i-1]=nil elseif e[1]==1 then {cs}[i-1]=e[2] elseif e[1]==2 then {cs}[i-1]=e[2] elseif e[1]==3 then {cs}[i-1]={dec}(e[2]) elseif e[1]==5 then {cs}[i-1]=tonumber({dec}(e[2])) else {cs}[i-1]=e[2] end end\n\
 local {cd}={pr}[4]\n\
@@ -1647,7 +1856,7 @@ local {ins}={cd}[{pc}]\n\
 local {op}={bxor}({ins}[1],({ik}+({pc}-1)*13)%256)\n\
 local {a},{b},{c}={ins}[2],{ins}[3],{ins}[4]\n\
 {pc}={pc}+1\n",
-        vm = v_vm, pr = v_proto, ev = v_env, uv = v_upv, rg = v_regs, cs = v_consts,
+        vm = v_vm, pr = v_proto, ev = v_env, uv = v_upv, rg = v_regs, va = v_vargs, cs = v_consts,
         dec = v_dec, cd = v_code, pc = v_pc, ins = v_ins, op = v_op,
         bxor = v_bxor, ik = ins_key, a = v_a, b = v_b, c = v_c
     ));
@@ -1680,11 +1889,13 @@ local {a},{b},{c}={ins}[2],{ins}[3],{ins}[4]\n\
         (op_map[Op::Jmp as usize], format!("{pc}={pc}+{a}", pc=v_pc, a=v_a)),
         (op_map[Op::JmpIfNot as usize], format!("if not {rg}[{a}] then {pc}={pc}+{b} end", rg=v_regs, a=v_a, pc=v_pc, b=v_b)),
         (op_map[Op::Call as usize], format!("local _ca={{}} for i=1,{b} do _ca[i]={rg}[{a}+i] end {rg}[{c}]={rg}[{a}]({unp}(_ca,1,{b}))", b=v_b, rg=v_regs, a=v_a, c=v_c, unp=v_unpack)),
+        (op_map[Op::CallVararg as usize], format!("local _ca={{}} for i=1,{b} do _ca[i]={rg}[{a}+i] end for i=1,{va}.n do _ca[{b}+i]={va}[i] end {rg}[{c}]={rg}[{a}]({unp}(_ca,1,{b}+{va}.n))", b=v_b, rg=v_regs, a=v_a, c=v_c, va=v_vargs, unp=v_unpack)),
         (op_map[Op::CallMulti as usize], format!("local _na=math.floor({b}/65536) local _nw={b}%65536 local _ca={{}} for i=1,_na do _ca[i]={rg}[{a}+i] end local _mr={{ {rg}[{a}]({unp}(_ca,1,_na)) }} for i=0,_nw-1 do {rg}[{c}+i]=_mr[i+1] end", b=v_b, rg=v_regs, a=v_a, c=v_c, unp=v_unpack)),
         (op_map[Op::SelfCall as usize], format!("local _obj={rg}[{a}] local _sa={{}} for i=1,{c} do _sa[i]={rg}[{a}+1+i] end {rg}[{a}]=_obj[{cs}[{b}]](_obj,{unp}(_sa,1,{c}))", rg=v_regs, a=v_a, c=v_c, cs=v_consts, b=v_b, unp=v_unpack)),
+        (op_map[Op::SelfCallVararg as usize], format!("local _obj={rg}[{a}] local _sa={{}} for i=1,{c} do _sa[i]={rg}[{a}+1+i] end for i=1,{va}.n do _sa[{c}+i]={va}[i] end {rg}[{a}]=_obj[{cs}[{b}]](_obj,{unp}(_sa,1,{c}+{va}.n))", rg=v_regs, a=v_a, c=v_c, cs=v_consts, b=v_b, va=v_vargs, unp=v_unpack)),
+        (op_map[Op::IterPrep as usize], format!("if type({rg}[{a}])=='table' then {rg}[{a}+1]={rg}[{a}] {rg}[{a}]=next {rg}[{a}+2]=nil end", rg=v_regs, a=v_a)),
         (op_map[Op::Closure as usize], format!("local _sp={pr}[5][{b}+1] local _nuv={{}} for i=1,#_sp[6] do local d=_sp[6][i] if d[1]==1 then _nuv[i]={{{rg},d[2]}} else _nuv[i]={uv}[d[2]+1] end end {rg}[{a}]=function(...) return {vm}(_sp,{ev},_nuv,...) end", pr=v_proto, b=v_b, rg=v_regs, uv=v_upv, a=v_a, vm=v_vm, ev=v_env)),
         (op_map[Op::Return as usize], format!("if {b}==0 then return elseif {b}==1 then return {rg}[{a}] else local _rt={{}} for i=0,{b}-1 do _rt[i+1]={rg}[{a}+i] end return {unp}(_rt,1,{b}) end", b=v_b, rg=v_regs, a=v_a, unp=v_unpack)),
-        // Sahte (Junk) Opcode Dalları
         (junk_ops[0], format!("{rg}[{a}]={bxor}({a},{b})+{c}", rg=v_regs, a=v_a, bxor=v_bxor, b=v_b, c=v_c)),
         (junk_ops[1], format!("{pc}={pc}+0", pc=v_pc)),
         (junk_ops[2], format!("{rg}[{a}]=_decoy_pool[1]", rg=v_regs, a=v_a)),
