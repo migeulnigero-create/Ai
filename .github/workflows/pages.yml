@@ -1,0 +1,54 @@
+name: Train Mini-LLM & Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: true
+
+jobs:
+  build-and-train:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v4
+
+      - name: Rust WebAssembly hedefini ekle
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Saf Rust Mini-LLM'i derle ve eğit (model.bin üret)
+        run: |
+          rustc -O main.rs -o main
+          ./main --train-only
+          cp model.bin docs/model.bin
+
+      - name: WASM motorunu derle (harici crate yok)
+        run: |
+          rustc --target wasm32-unknown-unknown -O --crate-type cdylib wasm_lib.rs -o docs/mini_llm.wasm
+
+      - name: GitHub Pages yapılandır
+        uses: actions/configure-pages@v5
+
+      - name: Sayfa dosyalarını yükle
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./docs
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build-and-train
+    steps:
+      - name: GitHub Pages'e yayınla
+        id: deployment
+        uses: actions/deploy-pages@v4
