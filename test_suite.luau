@@ -1,5 +1,4 @@
--- Kapsamli Lua/Luau Ozellik Testi (lua5.1 baseline uyumlu)
--- 1. Degiskenler & Aritmetik
+-- Kapsamli Lua/Luau Ozellik Testi
 local x = 10
 x = x + 5
 x = x - 3
@@ -7,12 +6,10 @@ x = x * 2
 x = x / 4
 print("T1:", x, 2 ^ 5, 17 % 5, -x, not false)
 
--- 2. String Birlestirme & Uzunluk
 local s = "Luau"
 s = s .. " VM"
 print("T2:", s, #s)
 
--- 3. Kosullar & Mantiksal Kisa Devre
 local a = (10 > 5) and "evet" or "hayir"
 local b = (nil) or "varsayilan"
 if x == 6 then
@@ -23,7 +20,6 @@ else
     print("T3: diger")
 end
 
--- 4. Donguler (for num, while, repeat, break, for-in)
 local sum = 0
 for i = 1, 10, 2 do
     if i == 7 then break end
@@ -39,7 +35,6 @@ repeat
 until r == 2
 print("T4:", sum, w, r)
 
--- 5. Tablolar, Indeksleme, For-In ve Metot Cagrisi
 local tbl = { 10, 20, 30, ad = "Kanka" }
 tbl["yeni"] = 99
 local tsum = 0
@@ -54,7 +49,6 @@ local obj = {
 }
 print("T5:", tbl.ad, tbl["yeni"], tsum, obj:getir(8))
 
--- 6. Upvalue (Closure) & Coklu Donus Degerleri & Ozyineleme
 local function sayac_yap(baslangic)
     local say = baslangic
     return function(artis)
