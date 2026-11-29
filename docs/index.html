@@ -3,173 +3,231 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>God-Level Luau VM Obfuscator | Saf Rust WASM</title>
+  <title>All-in-One Multi-Tool | Web & CLI</title>
   <style>
     :root {
-      --bg: #090d16; --surface: #111827; --border: #1f2937;
-      --accent: #a855f7; --accent-2: #22d3ee; --text: #f3f4f6; --muted: #9ca3af;
+      --bg: #0b1120; --surface: #111827; --card: #1e293b; --border: #334155;
+      --accent: #38bdf8; --accent-2: #818cf8; --text: #f8fafc; --muted: #94a3b8;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg); color: var(--text);
-      min-height: 100dvh; display: flex; flex-direction: column; padding: 14px; gap: 12px;
+      background: var(--bg); color: var(--text); padding: 14px; max-width: 960px; margin: 0 auto;
     }
     header {
-      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;
-      background: var(--surface); border: 1px solid var(--border); padding: 14px; border-radius: 14px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+      padding: 16px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px;
     }
-    h1 { font-size: 17px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
-    .badge {
-      font-size: 11px; background: rgba(168, 85, 247, 0.2); color: #d8b4fe;
-      padding: 3px 9px; border-radius: 999px;
+    h1 { font-size: 18px; }
+    .dl-btn {
+      background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #0b1120;
+      text-decoration: none; font-weight: 700; font-size: 13px; padding: 9px 14px; border-radius: 10px;
     }
-    .status { font-size: 12px; color: var(--accent-2); }
-    .controls {
-      display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
-      background: var(--surface); border: 1px solid var(--border); padding: 12px; border-radius: 14px;
+    .tabs { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 12px; }
+    .tab {
+      white-space: nowrap; background: var(--surface); color: var(--muted); border: 1px solid var(--border);
+      padding: 9px 14px; border-radius: 10px; font-size: 13px; font-weight: 600; cursor: pointer;
     }
-    label.chk { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
-    label.chk input { accent-color: var(--accent); width: 16px; height: 16px; }
-    .btns { display: flex; gap: 8px; margin-left: auto; flex-wrap: wrap; }
-    button {
-      background: var(--accent); color: #fff; border: none; border-radius: 10px;
-      padding: 10px 16px; font-size: 14px; font-weight: 600; cursor: pointer;
+    .tab.active { background: var(--accent); color: #0b1120; border-color: var(--accent); }
+    .panel { display: none; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 16px; }
+    .panel.active { display: block; }
+    h2 { font-size: 16px; margin-bottom: 10px; color: var(--accent); }
+    label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+    input, select, textarea {
+      width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 10px; padding: 10px 12px; font-size: 14px; outline: none;
     }
-    button.sec { background: #1f2937; color: var(--text); }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
-    .grid { display: grid; grid-template-columns: 1fr; gap: 12px; flex: 1; }
-    @media (min-width: 800px) { .grid { grid-template-columns: 1fr 1fr; } }
-    .pane {
-      display: flex; flex-direction: column; gap: 6px;
-      background: var(--surface); border: 1px solid var(--border); padding: 12px; border-radius: 14px;
+    textarea { min-height: 110px; font-family: ui-monospace, monospace; }
+    button.action {
+      margin-top: 12px; background: var(--accent); color: #0b1120; border: none;
+      padding: 10px 16px; border-radius: 10px; font-weight: 700; font-size: 14px; cursor: pointer;
     }
-    .pane-head { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
-    textarea {
-      width: 100%; min-height: 240px; flex: 1; background: #05080f; color: #e5e7eb;
-      border: 1px solid var(--border); border-radius: 10px; padding: 12px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; resize: vertical; outline: none;
+    .out-box {
+      margin-top: 12px; background: var(--bg); border: 1px solid var(--border);
+      border-radius: 10px; padding: 12px; font-family: ui-monospace, monospace; font-size: 13px; word-break: break-all;
     }
-    .stats-bar {
-      display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--muted);
-      background: var(--surface); border: 1px solid var(--border); padding: 10px 14px; border-radius: 12px;
-    }
-    .stats-bar strong { color: var(--text); }
+    .grid2 { display: grid; grid-template-columns: 1fr; gap: 12px; }
+    @media (min-width: 700px) { .grid2 { grid-template-columns: 1fr 1fr; } }
   </style>
 </head>
 <body>
   <header>
     <div>
-      <h1>Luau VM Obfuscator v2 <span class="badge">Upvalue + Hex XOR + Junk VM</span></h1>
+      <h1>All-in-One Multi-Tool</h1>
+      <div style="font-size:12px;color:var(--muted);margin-top:2px;">Tarayıcıda Anında Çalışan Araçlar + Python CLI</div>
     </div>
-    <div class="status" id="status">WASM VM motoru yükleniyor...</div>
+    <a class="dl-btn" href="multi_tool.py" download>multi_tool.py İndir (CLI)</a>
   </header>
 
-  <div class="controls">
-    <label class="chk"><input type="checkbox" id="optConsts" checked /> String + Sayı Şifreleme</label>
-    <label class="chk"><input type="checkbox" id="optOpaque" checked /> Opaque Predicates + Junk</label>
-    <label class="chk"><input type="checkbox" id="optTamper" checked /> Anti-Tamper Guard</label>
-    <div class="btns">
-      <button type="button" class="sec" id="copyBtn">Çıktıyı Kopyala</button>
-      <button type="button" id="obfBtn" disabled>Obfuscate (VM Derle)</button>
-    </div>
+  <div class="tabs">
+    <button class="tab active" onclick="showTab('img', this)">Görsel Dönüştürücü</button>
+    <button class="tab" onclick="showTab('data', this)">JSON ↔ CSV</button>
+    <button class="tab" onclick="showTab('sec', this)">Hash / Şifre / Base64</button>
+    <button class="tab" onclick="showTab('cmd', this)">Video İndir & MP4→MP3 Komutu</button>
   </div>
 
-  <div class="grid">
-    <div class="pane">
-      <div class="pane-head"><span>GİRİŞ: Luau Kaynak Kodu</span><span id="inLen">0 byte</span></div>
-      <textarea id="inputCode">-- Upvalue, For-In ve Çoklu Dönüş Testi
-local function sayac_yap(baslangic)
-    local n = baslangic
-    return function(ek)
-        n += ek
-        return n
-    end
-end
-
-local s = sayac_yap(10)
-print("Sonuc:", s(5), s(15))</textarea>
+  <!-- 1. GÖRSEL DÖNÜŞTÜRÜCÜ -->
+  <div id="img" class="panel active">
+    <h2>Tarayıcı İçi Görsel Dönüştürücü (PNG ↔ JPG ↔ WEBP)</h2>
+    <label>Görsel Seç</label>
+    <input type="file" id="imgFile" accept="image/*" />
+    <div class="grid2">
+      <div>
+        <label>Hedef Format</label>
+        <select id="imgFmt">
+          <option value="image/png">PNG</option>
+          <option value="image/jpeg">JPG</option>
+          <option value="image/webp">WEBP</option>
+        </select>
+      </div>
+      <div>
+        <label>Kalite (0.1 - 1.0)</label>
+        <input type="number" id="imgQual" value="0.9" min="0.1" max="1" step="0.1" />
+      </div>
     </div>
-    <div class="pane">
-      <div class="pane-head"><span>ÇIKIŞ: Gömülü Register VM + Şifreli Bytecode</span><span id="outLen">0 byte</span></div>
-      <textarea id="outputCode" readonly placeholder="Obfuscate edilmiş VM kodu burada görünecek..."></textarea>
-    </div>
+    <button class="action" onclick="convertImage()">Dönüştür ve İndir</button>
+    <div class="out-box" id="imgStatus">Hazır.</div>
   </div>
 
-  <div class="stats-bar">
-    <span>VM Komutları: <strong id="stOps">-</strong></span>
-    <span>Şifreli Sabitler: <strong id="stConsts">-</strong></span>
-    <span>Fonksiyon Protoları: <strong id="stProtos">-</strong></span>
-    <span>Süre: <strong id="stTime">-</strong></span>
+  <!-- 2. JSON <-> CSV -->
+  <div id="data" class="panel">
+    <h2>JSON ↔ CSV Dönüştürücü</h2>
+    <label>Giriş Verisi (JSON Dizisi veya CSV)</label>
+    <textarea id="dataIn">[{"ad":"Ahmet","yas":22},{"ad":"Ayse","yas":24}]</textarea>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button class="action" onclick="jsonToCsv()">JSON → CSV</button>
+      <button class="action" onclick="csvToJson()">CSV → JSON</button>
+    </div>
+    <label>Çıktı</label>
+    <textarea id="dataOut" readonly></textarea>
+  </div>
+
+  <!-- 3. HASH / ŞİFRE / BASE64 -->
+  <div id="sec" class="panel">
+    <h2>Güvenlik, Hash & Base64 Araçları</h2>
+    <label>Metin Girişi</label>
+    <input type="text" id="secIn" placeholder="Metin yazın..." />
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button class="action" onclick="calcHashes()">SHA-256 / SHA-512 Hesapla</button>
+      <button class="action" onclick="genPass()">16 Haneli Güçlü Şifre</button>
+      <button class="action" onclick="b64(true)">Base64 Encode</button>
+      <button class="action" onclick="b64(false)">Base64 Decode</button>
+    </div>
+    <div class="out-box" id="secOut">Sonuç burada görünecek...</div>
+  </div>
+
+  <!-- 4. VIDEO & FFMPEG KOMUT ÜRETİCİ -->
+  <div id="cmd" class="panel">
+    <h2>YouTube / Instagram İndirme & MP4→MP3 Komut Üretici</h2>
+    <p style="font-size:13px;color:var(--muted);margin-bottom:8px;">
+      Tarayıcı güvenlik kısıtları (CORS) nedeniyle doğrudan YouTube/Instagram indirmeleri için yukarıdan <strong>multi_tool.py</strong> dosyasını indirip çalıştırabilir veya aşağıdaki hazır komutu kopyalayabilirsin:
+    </p>
+    <label>Video URL (YouTube / Instagram / TikTok)</label>
+    <input type="text" id="vidUrl" placeholder="https://www.instagram.com/reel/..." />
+    <label>İşlem Tipi</label>
+    <select id="vidMode">
+      <option value="mp4">En İyi Kalite Video (MP4)</option>
+      <option value="mp3">Sadece Ses (MP3 - 320kbps)</option>
+      <option value="gif">FFmpeg: MP4 → GIF Dönüştür</option>
+      <option value="compress">FFmpeg: Video Boyutu Küçült (CRF 26)</option>
+    </select>
+    <button class="action" onclick="buildCmd()">Komut Oluştur</button>
+    <div class="out-box" id="cmdOut">Komut burada görünecek...</div>
   </div>
 
   <script>
-    let wasm = null;
-    const enc = new TextEncoder();
-    const dec = new TextDecoder();
-    const statusEl = document.getElementById('status');
-    const obfBtn = document.getElementById('obfBtn');
-    const copyBtn = document.getElementById('copyBtn');
-    const inputEl = document.getElementById('inputCode');
-    const outputEl = document.getElementById('outputCode');
-
-    async function init() {
-      try {
-        const resp = await fetch('obf.wasm');
-        if (!resp.ok) throw new Error('obf.wasm bulunamadı');
-        const bytes = await resp.arrayBuffer();
-        const res = await WebAssembly.instantiate(bytes, {});
-        wasm = res.instance.exports;
-        statusEl.textContent = 'Hazır (Sıfır Sunucu · Tarayıcı İçi Derleyici)';
-        obfBtn.disabled = false;
-        document.getElementById('inLen').textContent = inputEl.value.length + ' byte';
-      } catch (e) {
-        statusEl.textContent = 'Hata: ' + e.message;
-      }
+    function showTab(id, btn) {
+      document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+      document.getElementById(id).classList.add('active');
+      btn.classList.add('active');
     }
 
-    inputEl.addEventListener('input', () => {
-      document.getElementById('inLen').textContent = inputEl.value.length + ' byte';
-    });
+    function convertImage() {
+      const file = document.getElementById('imgFile').files[0];
+      if (!file) return alert('Lütfen bir görsel seçin!');
+      const fmt = document.getElementById('imgFmt').value;
+      const qual = parseFloat(document.getElementById('imgQual').value) || 0.9;
+      const ext = fmt.split('/')[1].replace('jpeg', 'jpg');
+      const reader = new FileReader();
+      reader.onload = e => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = img.width; canvas.height = img.height;
+          const ctx = canvas.getContext('2d');
+          if (fmt === 'image/jpeg') { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height); }
+          ctx.drawImage(img, 0, 0);
+          canvas.toBlob(blob => {
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = file.name.replace(/\.[^.]+$/, '') + '.' + ext;
+            a.click();
+            document.getElementById('imgStatus').textContent = `Dönüştürüldü: ${a.download} (${(blob.size/1024).toFixed(1)} KB)`;
+          }, fmt, qual);
+        };
+        img.src = e.target.result;
+      };
+      reader.readAsDataURL(file);
+    }
 
-    obfBtn.addEventListener('click', () => {
-      if (!wasm) return;
-      const t0 = performance.now();
-      const srcBytes = enc.encode(inputEl.value);
-      const srcPtr = wasm.wasm_alloc(srcBytes.length);
-      new Uint8Array(wasm.memory.buffer, srcPtr, srcBytes.length).set(srcBytes);
+    function jsonToCsv() {
+      try {
+        const arr = JSON.parse(document.getElementById('dataIn').value);
+        const keys = Object.keys(arr[0]);
+        const lines = [keys.join(','), ...arr.map(o => keys.map(k => JSON.stringify(o[k] ?? '')).join(','))];
+        document.getElementById('dataOut').value = lines.join('
+');
+      } catch (e) { document.getElementById('dataOut').value = 'Hata: ' + e.message; }
+    }
 
-      const outMax = Math.max(524288, srcBytes.length * 40);
-      const outPtr = wasm.wasm_alloc(outMax);
-      const seed = Math.floor(Math.random() * 0xFFFFFFFF);
-      let flags = 0;
-      if (document.getElementById('optConsts').checked) flags |= 1;
-      if (document.getElementById('optOpaque').checked) flags |= 2;
-      if (document.getElementById('optTamper').checked) flags |= 4;
+    function csvToJson() {
+      try {
+        const lines = document.getElementById('dataIn').value.trim().split('
+');
+        const headers = lines[0].split(',').map(s => s.trim());
+        const out = lines.slice(1).map(l => {
+          const vals = l.split(',');
+          const obj = {};
+          headers.forEach((h, i) => obj[h] = (vals[i] || '').replace(/^"|"$/g, ''));
+          return obj;
+        });
+        document.getElementById('dataOut').value = JSON.stringify(out, null, 2);
+      } catch (e) { document.getElementById('dataOut').value = 'Hata: ' + e.message; }
+    }
 
-      const outLen = wasm.obfuscate_wasm(srcPtr, srcBytes.length, seed, flags, outPtr, outMax);
-      const outStr = dec.decode(new Uint8Array(wasm.memory.buffer, outPtr, outLen));
+    async function calcHashes() {
+      const data = new TextEncoder().encode(document.getElementById('secIn').value);
+      const h256 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data))).map(b => b.toString(16).padStart(2,'0')).join('');
+      const h512 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-512', data))).map(b => b.toString(16).padStart(2,'0')).join('');
+      document.getElementById('secOut').innerHTML = `<strong>SHA-256:</strong> ${h256}<br><br><strong>SHA-512:</strong> ${h512}`;
+    }
 
-      wasm.wasm_dealloc(srcPtr, srcBytes.length);
-      wasm.wasm_dealloc(outPtr, outMax);
+    function genPass() {
+      const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*()-_=+';
+      const arr = new Uint32Array(16);
+      crypto.getRandomValues(arr);
+      document.getElementById('secOut').textContent = Array.from(arr, n => chars[n % chars.length]).join('');
+    }
 
-      const dt = (performance.now() - t0).toFixed(2);
-      outputEl.value = outStr;
-      document.getElementById('outLen').textContent = outLen + ' byte';
-      document.getElementById('stOps').textContent = wasm.get_last_ops();
-      document.getElementById('stConsts').textContent = wasm.get_last_consts();
-      document.getElementById('stProtos').textContent = wasm.get_last_protos();
-      document.getElementById('stTime').textContent = dt + ' ms';
-    });
+    function b64(enc) {
+      const val = document.getElementById('secIn').value;
+      try {
+        document.getElementById('secOut').textContent = enc ? btoa(unescape(encodeURIComponent(val))) : decodeURIComponent(escape(atob(val)));
+      } catch (e) { document.getElementById('secOut').textContent = 'Geçersiz Base64!'; }
+    }
 
-    copyBtn.addEventListener('click', async () => {
-      if (!outputEl.value) return;
-      await navigator.clipboard.writeText(outputEl.value);
-      copyBtn.textContent = 'Kopyalandı!';
-      setTimeout(() => copyBtn.textContent = 'Çıktıyı Kopyala', 1500);
-    });
-
-    init();
+    function buildCmd() {
+      const url = document.getElementById('vidUrl').value.trim() || 'VIDEO_URL';
+      const mode = document.getElementById('vidMode').value;
+      const cmds = {
+        mp4: `yt-dlp -f "bv*+ba/b" --merge-output-format mp4 "${url}"`,
+        mp3: `yt-dlp -x --audio-format mp3 --audio-quality 0 "${url}"`,
+        gif: `ffmpeg -i input.mp4 -vf "fps=12,scale=480:-1:flags=lanczos" output.gif`,
+        compress: `ffmpeg -i input.mp4 -vcodec libx264 -crf 26 compressed.mp4`
+      };
+      document.getElementById('cmdOut').textContent = cmds[mode];
+    }
   </script>
 </body>
 </html>
