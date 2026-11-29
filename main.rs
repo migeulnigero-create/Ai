@@ -879,7 +879,32 @@ fn main() {
             test_q2,
             test_a2
         );
-        let _ = std::fs::write("status.txt", status_text);
+        let _ = std::fs::write("status.txt", &status_text);
+
+        if let Ok(pages_url) = env::var("PAGES_URL") {
+            let now_tr = env::var("NOW_TR").unwrap_or_else(|_| "Güncel".to_string());
+            let readme_content = format!(
+                "# Saf Rust Mini-LLM (Her Gece Büyüyen Yapay Zeka)\n\nHarici hiçbir kütüphane (`Cargo.toml` / crate) olmadan sıfırdan yazılmış Türkçe Char-Level GRU dil modeli. İlk kurulumda **~100.000 parametre** ile başlar; her commit'te ve her gece otomatik olarak uyanıp gizli katmanını **+4 nöron** büyütür, `model.bin` dosyasını yeniden eğitir, bu `README.md` dosyasını anlık verilerle günceller ve canlı sohbet arayüzünü yayınlar.\n\n## Canlı Sohbet (GitHub Pages)\n- **Web Arayüzü:** [{pages_url}]({pages_url})\n\n## Anlık Model Durumu\n| Özellik | Değer |\n| :--- | :--- |\n| **Son Güncelleme** | `{now_tr}` |\n| **Eğitim Modu** | {mode_label} |\n| **Toplam Parametre** | **{params}** (Önceki: {prev_params}, Eklenen: +{added_params}) |\n| **Gizli Katman (Nöron)** | {prev_h} → **{new_h}** nöron |\n| **Alfabe Boyutu (V)** | {vocab_len} karakter (Türkçe dahil) |\n| **Veri Kaynağı** | `{source_name}` ({samples_len} örnek) |\n| **Son Tur Adımı** | {total_steps} adım |\n| **Son Ortalama Loss** | `{loss:.4}` |\n\n## Anlık Örnek Çıktılar\n- **Sen:** `{test_q1}`  \n  **Kanka:** `{test_a1}`\n- **Sen:** `{test_q2}`  \n  **Kanka:** `{test_a2}`\n\n## Mobil Kullanım (3 Adım)\n1. **Settings → Pages → Build and deployment → Source** ayarını **GitHub Actions** yapın (ilk yüklemede otomatik çalışır).\n2. Veri setini büyütmek için mobilden `sohbet.txt` dosyasını düzenleyip commit atın (her commit'te model ve `README.md` yenilenir).\n3. Her gece **03:00 (TRT)**'te GitHub Actions otomatik çalışır ve nöron/parametre sayısını artırır.\n",
+                pages_url = pages_url,
+                now_tr = now_tr,
+                mode_label = mode_label,
+                params = loaded_model.param_count(),
+                prev_params = prev_params,
+                added_params = added_params,
+                prev_h = prev_h,
+                new_h = loaded_model.hidden_dim,
+                vocab_len = loaded_vocab.len(),
+                source_name = source_name,
+                samples_len = samples.len(),
+                total_steps = total_steps,
+                loss = last_avg_loss,
+                test_q1 = test_q1,
+                test_a1 = test_a1,
+                test_q2 = test_q2,
+                test_a2 = test_a2,
+            );
+            let _ = std::fs::write("README.md", readme_content);
+        }
 
         println!(
             "Doğrulama: '{}' diskten başarıyla tekrar okundu ({} parametre).\n",
