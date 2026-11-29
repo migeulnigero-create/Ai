@@ -1,4 +1,4 @@
-name: Build, Test Luau VM & Deploy Pages
+name: Test Multi-Tool & Deploy GitHub Pages
 
 on:
   push:
@@ -20,37 +20,16 @@ jobs:
       - name: Depoyu indir
         uses: actions/checkout@v4
 
-      - name: Lua calistiricisini kur (Otomatik dogrulama testi icin)
-        run: sudo apt-get update && sudo apt-get install -y lua5.1
-
-      - name: Rust WebAssembly hedefini ekle
-        run: rustup target add wasm32-unknown-unknown
-
-      - name: CLI Obfuscator'u derle ve tum Luau fonksiyonlarini test et
+      - name: Python Multi-Tool sözdizimini test et
         run: |
-          rustc -O main.rs -o luau_obf
-          ./luau_obf test_suite.luau docs/test_obfuscated.luau
-          ./luau_obf example.luau docs/sample_obfuscated.luau
+          python3 -m py_compile multi_tool.py
+          cp multi_tool.py docs/multi_tool.py
+          echo "multi_tool.py testi basarili!"
 
-          lua5.1 test_suite.luau > orig_out.txt
-          lua5.1 docs/test_obfuscated.luau > obf_out.txt
-          echo "--- Orijinal Cikti ---"
-          cat orig_out.txt
-          echo "--- Obfuscated VM Ciktisi ---"
-          cat obf_out.txt
-                    diff -u orig_out.txt obf_out.txt
-          echo "--- Luau (+=) Obfuscated Ornek Testi ---"
-          lua5.1 docs/sample_obfuscated.luau
-          echo "TUM LUAU TESTLERI %100 BASARILI!"
-
-      - name: WASM VM Obfuscator motorunu derle (harici crate yok)
-        run: |
-          rustc --target wasm32-unknown-unknown -O --crate-type cdylib wasm_lib.rs -o docs/obf.wasm
-
-      - name: GitHub Pages yapilandir
+      - name: GitHub Pages yapılandır
         uses: actions/configure-pages@v5
 
-      - name: Sayfa dosyalarini yukle
+      - name: Web sitesi dosyalarını yükle
         uses: actions/upload-pages-artifact@v3
         with:
           path: ./docs
@@ -62,6 +41,6 @@ jobs:
     runs-on: ubuntu-latest
     needs: build-and-test
     steps:
-      - name: GitHub Pages'e yayinla
+      - name: GitHub Pages'e yayınla
         id: deployment
         uses: actions/deploy-pages@v4
