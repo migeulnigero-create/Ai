@@ -26,8 +26,17 @@ jobs:
       - name: Rust WebAssembly hedefini ekle
         run: rustup target add wasm32-unknown-unknown
 
-      - name: Saf Rust Mini-LLM'i derle ve eğit (her gece büyür)
+      - name: Saf Rust Mini-LLM'i derle, eğit ve README.md'yi güncelle
         run: |
+          OWNER="${{ github.repository_owner }}"
+          REPO="${{ github.event.repository.name }}"
+          if [ "$REPO" = "${OWNER}.github.io" ]; then
+            export PAGES_URL="https://${OWNER}.github.io/"
+          else
+            export PAGES_URL="https://${OWNER}.github.io/${REPO}/"
+          fi
+          export NOW_TR=$(TZ=Europe/Istanbul date '+%Y-%m-%d %H:%M:%S TRT')
+
           rustc -O main.rs -o main
           ./main --train-only
           cp model.bin docs/model.bin
@@ -36,58 +45,14 @@ jobs:
         run: |
           rustc --target wasm32-unknown-unknown -O --crate-type cdylib wasm_lib.rs -o docs/mini_llm.wasm
 
-      - name: Anlık durumu ve GitHub Pages linkini README.md'ye yaz
-        run: |
-          OWNER="${{ github.repository_owner }}"
-          REPO="${{ github.event.repository.name }}"
-          if [ "$REPO" = "${OWNER}.github.io" ]; then
-            PAGES_URL="https://${OWNER}.github.io/"
-          else
-            PAGES_URL="https://${OWNER}.github.io/${REPO}/"
-          fi
-
-          source status.txt
-          NOW_TR=$(TZ=Europe/Istanbul date '+%Y-%m-%d %H:%M:%S TRT')
-
-          cat <<EOF > README.md
-# Saf Rust Mini-LLM (Her Gece Büyüyen Yapay Zeka)
-
-Harici hiçbir kütüphane (\`Cargo.toml\` / crate) olmadan sıfırdan yazılmış Türkçe Char-Level GRU dil modeli. İlk kurulumda **~100.000 parametre** ile başlar; her gece otomatik olarak uyanıp gizli katmanını **+4 nöron** büyütür, \`model.bin\` dosyasını yeniden eğitir, bu \`README.md\` dosyasını anlık verilerle günceller ve canlı sohbet arayüzünü yayınlar.
-
-## Canlı Sohbet (GitHub Pages)
-- **Web Arayüzü:** [${PAGES_URL}](${PAGES_URL})
-
-## Anlık Model Durumu
-| Özellik | Değer |
-| :--- | :--- |
-| **Son Güncelleme** | \`${NOW_TR}\` |
-| **Eğitim Modu** | ${MODE} |
-| **Toplam Parametre** | **${PARAMS}** (Önceki: ${PREV_PARAMS}, Eklenen: +${ADDED_PARAMS}) |
-| **Gizli Katman (H)** | ${PREV_H} → **${NEW_H}** nöron |
-| **Alfabe Boyutu (V)** | ${VOCAB} karakter (Türkçe dahil) |
-| **Veri Kaynağı** | \`${SOURCE}\` (${SAMPLES} örnek) |
-| **Son Tur Adımı** | ${STEPS} adım |
-| **Son Ortalama Loss** | \`${LOSS}\` |
-
-## Anlık Örnek Çıktılar
-- **Sen:** \`${Q1}\`  
-  **Kanka:** \`${A1}\`
-- **Sen:** \`${Q2}\`  
-  **Kanka:** \`${A2}\`
-
-## Mobil Kullanım (3 Adım)
-1. **Settings → Pages → Build and deployment → Source** ayarını **GitHub Actions** yapın (ilk yüklemede otomatik çalışır).
-2. Veri setini büyütmek için mobilden \`sohbet.txt\` dosyasını düzenleyip kaydedin.
-3. Her gece **03:00 (TRT)**'te GitHub Actions otomatik çalışır ve parametre sayısını artırır.
-EOF
-
       - name: Güncellenen model.bin ve README.md'yi depoya kaydet
         run: |
+          source status.txt
           git config user.name "Mini-LLM Gece Botu"
           git config user.email "actions@github.com"
           git add model.bin docs/model.bin README.md
           if ! git diff --cached --quiet; then
-            git commit -m "chore: gece egitimi (${PARAMS:-guncel} parametre) ve README guncellemesi [skip ci]"
+            git commit -m "chore: gece egitimi (${PARAMS} parametre) ve README guncellemesi [skip ci]"
             git push
           fi
 
