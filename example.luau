@@ -1,10 +1,10 @@
--- Örnek Luau Script
-local function selamla(isim, tekrar)
-    for i = 1, tekrar, 1 do
-        print("Merhaba " .. isim .. " #" .. tostring(i))
+local function sayac_yap(baslangic)
+    local n = baslangic
+    return function(ek)
+        n += ek
+        return n
     end
-    return "Tamamlandı!"
 end
 
-local sonuc = selamla("Kanka", 3)
-print("Durum:", sonuc)
+local s = sayac_yap(10)
+print("Sonuc:", s(5), s(15))
