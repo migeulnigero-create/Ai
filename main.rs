@@ -5,6 +5,9 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+// ============================================================================
+// 1. RASTGELE SAYI ÜRETECİ (XorShift64 - Harici crate yok)
+// ============================================================================
 struct Rng {
     state: u64,
 }
@@ -42,45 +45,103 @@ impl Rng {
     }
 }
 
+// ============================================================================
+// 2. TÜRKÇE UYUMLU KELİME TABANLI (WORD-LEVEL) TOKENIZER
+// ============================================================================
+fn tr_lowercase(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            'I' => out.push('ı'),
+            'İ' => out.push('i'),
+            'Ç' => out.push('ç'),
+            'Ğ' => out.push('ğ'),
+            'Ö' => out.push('ö'),
+            'Ş' => out.push('ş'),
+            'Ü' => out.push('ü'),
+            _ => {
+                for lc in c.to_lowercase() {
+                    out.push(lc);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn tokenize_text(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut current = String::new();
+
+    while i < text.len() {
+        let rest = &text[i..];
+        if rest.starts_with("<S>") || rest.starts_with("<C>") || rest.starts_with("<B>") {
+            if !current.is_empty() {
+                out.push(tr_lowercase(&current));
+                current.clear();
+            }
+            out.push(rest[..3].to_string());
+            i += 3;
+            continue;
+        }
+        let c = rest.chars().next().unwrap();
+        if c.is_whitespace() {
+            if !current.is_empty() {
+                out.push(tr_lowercase(&current));
+                current.clear();
+            }
+        } else if matches!(c, '.' | ',' | '!' | '?' | ':' | ';' | '(' | ')' | '"') {
+            if !current.is_empty() {
+                out.push(tr_lowercase(&current));
+                current.clear();
+            }
+            out.push(c.to_string());
+        } else {
+            current.push(c);
+        }
+        i += c.len_utf8();
+    }
+    if !current.is_empty() {
+        out.push(tr_lowercase(&current));
+    }
+    out
+}
+
 struct Vocab {
     tokens: Vec<String>,
     token_to_id: HashMap<String, usize>,
 }
 
 impl Vocab {
-    fn from_corpus(corpus: &str) -> Self {
+    fn from_corpus(corpus: &str, max_vocab: usize) -> Self {
         let mut tokens = Vec::new();
         let mut token_to_id = HashMap::new();
 
-        for special in ["<S>", "<C>", "<B>"] {
+        for special in ["<S>", "<C>", "<B>", "<UNK>"] {
             let s = special.to_string();
             token_to_id.insert(s.clone(), tokens.len());
             tokens.push(s);
         }
 
-        let base_chars = "abcçdefgğhıijklmnoöprsştuüvyzwqxABCÇDEFGĞHIİJKLMNOÖPRSŞTUÜVYZWQX0123456789 .,!?:'\"-()\n";
-        for c in base_chars.chars() {
-            let s = c.to_string();
-            if !token_to_id.contains_key(&s) {
-                token_to_id.insert(s.clone(), tokens.len());
-                tokens.push(s);
+        let mut freq: HashMap<String, usize> = HashMap::new();
+        for tok in tokenize_text(corpus) {
+            if !matches!(tok.as_str(), "<S>" | "<C>" | "<B>" | "<UNK>") {
+                *freq.entry(tok).or_insert(0) += 1;
             }
         }
 
-        let mut i = 0;
-        while i < corpus.len() {
-            let rest = &corpus[i..];
-            if rest.starts_with("<S>") || rest.starts_with("<C>") || rest.starts_with("<B>") {
-                i += 3;
-                continue;
+        let mut pairs: Vec<(String, usize)> = freq.into_iter().collect();
+        pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+        for (tok, _) in pairs {
+            if tokens.len() >= max_vocab {
+                break;
             }
-            let c = rest.chars().next().unwrap();
-            let s = c.to_string();
-            if !token_to_id.contains_key(&s) {
-                token_to_id.insert(s.clone(), tokens.len());
-                tokens.push(s);
+            if !token_to_id.contains_key(&tok) {
+                token_to_id.insert(tok.clone(), tokens.len());
+                tokens.push(tok);
             }
-            i += c.len_utf8();
         }
 
         Self { tokens, token_to_id }
@@ -91,40 +152,32 @@ impl Vocab {
     }
 
     fn encode(&self, text: &str) -> Vec<usize> {
-        let mut ids = Vec::new();
-        let mut i = 0;
-        while i < text.len() {
-            let rest = &text[i..];
-            if rest.starts_with("<S>") {
-                ids.push(0);
-                i += 3;
-                continue;
-            } else if rest.starts_with("<C>") {
-                ids.push(1);
-                i += 3;
-                continue;
-            } else if rest.starts_with("<B>") {
-                ids.push(2);
-                i += 3;
-                continue;
-            }
-            let c = rest.chars().next().unwrap();
-            let s = c.to_string();
-            if let Some(&id) = self.token_to_id.get(&s) {
-                ids.push(id);
-            } else if let Some(&space_id) = self.token_to_id.get(" ") {
-                ids.push(space_id);
-            }
-            i += c.len_utf8();
-        }
-        ids
+        tokenize_text(text)
+            .into_iter()
+            .map(|tok| *self.token_to_id.get(&tok).unwrap_or(&3)) // 3 = <UNK>
+            .collect()
     }
 
-    fn decode_token(&self, id: usize) -> &str {
-        self.tokens.get(id).map(|s| s.as_str()).unwrap_or("")
+    fn detokenize(&self, ids: &[usize]) -> String {
+        let mut out = String::new();
+        for &id in ids {
+            let tok = self.tokens.get(id).map(|s| s.as_str()).unwrap_or("");
+            if tok.is_empty() || matches!(tok, "<S>" | "<C>" | "<B>" | "<UNK>") {
+                continue;
+            }
+            let is_punct = matches!(tok, "." | "," | "!" | "?" | ":" | ";" | ")");
+            if !out.is_empty() && !is_punct && !out.ends_with('(') {
+                out.push(' ');
+            }
+            out.push_str(tok);
+        }
+        out
     }
 }
 
+// ============================================================================
+// 3. PARAMETRE VE ADAM OPTİMİZATÖRÜ
+// ============================================================================
 struct Param {
     data: Vec<f32>,
     grad: Vec<f32>,
@@ -238,7 +291,7 @@ fn softmax(logits: &[f32], temp: f32) -> Vec<f32> {
 
 fn expand_cols(old: &[f32], rows: usize, old_cols: usize, new_cols: usize, rng: &mut Rng) -> Param {
     let mut out = vec![0.0f32; rows * new_cols];
-    let limit = (6.0 / (rows + new_cols) as f32).sqrt() * 0.5;
+    let limit = (6.0 / (rows + new_cols) as f32).sqrt() * 0.4;
     for r in 0..rows {
         for c in 0..old_cols {
             out[r * new_cols + c] = old[r * old_cols + c];
@@ -252,7 +305,7 @@ fn expand_cols(old: &[f32], rows: usize, old_cols: usize, new_cols: usize, rng: 
 
 fn expand_square(old: &[f32], old_dim: usize, new_dim: usize, rng: &mut Rng) -> Param {
     let mut out = vec![0.0f32; new_dim * new_dim];
-    let limit = (6.0 / (new_dim * 2) as f32).sqrt() * 0.5;
+    let limit = (6.0 / (new_dim * 2) as f32).sqrt() * 0.4;
     for r in 0..new_dim {
         for c in 0..new_dim {
             if r < old_dim && c < old_dim {
@@ -278,21 +331,12 @@ fn expand_rows_zero(old: &[f32], old_rows: usize, new_rows: usize, cols: usize) 
     Param::from_data(out)
 }
 
-struct GruStepCache {
-    x_id: usize,
-    h_prev: Vec<f32>,
-    z: Vec<f32>,
-    r: Vec<f32>,
-    h_tilde: Vec<f32>,
-    h_next: Vec<f32>,
-    probs: Vec<f32>,
-}
-
-struct GruModel {
-    vocab_size: usize,
-    embed_dim: usize,
-    hidden_dim: usize,
-    emb: Param,
+// ============================================================================
+// 4. 2 KATMANLI KELİME TABANLI GRU KATMANI VE MODELİ
+// ============================================================================
+struct GruLayer {
+    in_dim: usize,
+    h_dim: usize,
     w_z: Param,
     u_z: Param,
     b_z: Param,
@@ -302,56 +346,36 @@ struct GruModel {
     w_n: Param,
     u_n: Param,
     b_n: Param,
-    w_out: Param,
-    b_out: Param,
 }
 
-impl GruModel {
-    fn new(vocab_size: usize, embed_dim: usize, hidden_dim: usize, rng: &mut Rng) -> Self {
+struct GruLayerCache {
+    x: Vec<f32>,
+    h_prev: Vec<f32>,
+    z: Vec<f32>,
+    r: Vec<f32>,
+    h_tilde: Vec<f32>,
+    h_next: Vec<f32>,
+}
+
+impl GruLayer {
+    fn new(in_dim: usize, h_dim: usize, rng: &mut Rng) -> Self {
         Self {
-            vocab_size,
-            embed_dim,
-            hidden_dim,
-            emb: Param::xavier(vocab_size, embed_dim, rng),
-            w_z: Param::xavier(embed_dim, hidden_dim, rng),
-            u_z: Param::xavier(hidden_dim, hidden_dim, rng),
-            b_z: Param::zeros(hidden_dim),
-            w_r: Param::xavier(embed_dim, hidden_dim, rng),
-            u_r: Param::xavier(hidden_dim, hidden_dim, rng),
-            b_r: Param::zeros(hidden_dim),
-            w_n: Param::xavier(embed_dim, hidden_dim, rng),
-            u_n: Param::xavier(hidden_dim, hidden_dim, rng),
-            b_n: Param::zeros(hidden_dim),
-            w_out: Param::xavier(hidden_dim, vocab_size, rng),
-            b_out: Param::zeros(vocab_size),
+            in_dim,
+            h_dim,
+            w_z: Param::xavier(in_dim, h_dim, rng),
+            u_z: Param::xavier(h_dim, h_dim, rng),
+            b_z: Param::zeros(h_dim),
+            w_r: Param::xavier(in_dim, h_dim, rng),
+            u_r: Param::xavier(h_dim, h_dim, rng),
+            b_r: Param::zeros(h_dim),
+            w_n: Param::xavier(in_dim, h_dim, rng),
+            u_n: Param::xavier(h_dim, h_dim, rng),
+            b_n: Param::zeros(h_dim),
         }
     }
 
-    fn expand_hidden(&mut self, add_neurons: usize, rng: &mut Rng) {
-        let old_h = self.hidden_dim;
-        let new_h = old_h + add_neurons;
-        let e = self.embed_dim;
-        let v = self.vocab_size;
-
-        self.w_z = expand_cols(&self.w_z.data, e, old_h, new_h, rng);
-        self.u_z = expand_square(&self.u_z.data, old_h, new_h, rng);
-        self.b_z = expand_vec(&self.b_z.data, new_h);
-
-        self.w_r = expand_cols(&self.w_r.data, e, old_h, new_h, rng);
-        self.u_r = expand_square(&self.u_r.data, old_h, new_h, rng);
-        self.b_r = expand_vec(&self.b_r.data, new_h);
-
-        self.w_n = expand_cols(&self.w_n.data, e, old_h, new_h, rng);
-        self.u_n = expand_square(&self.u_n.data, old_h, new_h, rng);
-        self.b_n = expand_vec(&self.b_n.data, new_h);
-
-        self.w_out = expand_rows_zero(&self.w_out.data, old_h, new_h, v);
-        self.hidden_dim = new_h;
-    }
-
     fn param_count(&self) -> usize {
-        self.emb.data.len()
-            + self.w_z.data.len()
+        self.w_z.data.len()
             + self.u_z.data.len()
             + self.b_z.data.len()
             + self.w_r.data.len()
@@ -360,13 +384,10 @@ impl GruModel {
             + self.w_n.data.len()
             + self.u_n.data.len()
             + self.b_n.data.len()
-            + self.w_out.data.len()
-            + self.b_out.data.len()
     }
 
-    fn all_params_mut(&mut self) -> [&mut Param; 12] {
+    fn params_mut(&mut self) -> [&mut Param; 9] {
         [
-            &mut self.emb,
             &mut self.w_z,
             &mut self.u_z,
             &mut self.b_z,
@@ -376,161 +397,262 @@ impl GruModel {
             &mut self.w_n,
             &mut self.u_n,
             &mut self.b_n,
-            &mut self.w_out,
-            &mut self.b_out,
         ]
     }
 
-    fn zero_grad(&mut self) {
-        for p in self.all_params_mut() {
-            p.zero_grad();
-        }
-    }
-
-    fn step_forward(&self, x_id: usize, h_prev: &[f32]) -> (Vec<f32>, Vec<f32>, GruStepCache) {
-        let e_dim = self.embed_dim;
-        let h_dim = self.hidden_dim;
-        let e_vec = &self.emb.data[x_id * e_dim..(x_id + 1) * e_dim];
-
+    fn forward(&self, x: &[f32], h_prev: &[f32]) -> GruLayerCache {
         let mut az = self.b_z.data.clone();
-        mat_vec_mul_add(e_vec, &self.w_z.data, &mut az);
+        mat_vec_mul_add(x, &self.w_z.data, &mut az);
         mat_vec_mul_add(h_prev, &self.u_z.data, &mut az);
         let z: Vec<f32> = az.into_iter().map(sigmoid).collect();
 
         let mut ar = self.b_r.data.clone();
-        mat_vec_mul_add(e_vec, &self.w_r.data, &mut ar);
+        mat_vec_mul_add(x, &self.w_r.data, &mut ar);
         mat_vec_mul_add(h_prev, &self.u_r.data, &mut ar);
         let r: Vec<f32> = ar.into_iter().map(sigmoid).collect();
 
-        let mut r_h = vec![0.0f32; h_dim];
-        for i in 0..h_dim {
+        let mut r_h = vec![0.0f32; self.h_dim];
+        for i in 0..self.h_dim {
             r_h[i] = r[i] * h_prev[i];
         }
         let mut an = self.b_n.data.clone();
-        mat_vec_mul_add(e_vec, &self.w_n.data, &mut an);
+        mat_vec_mul_add(x, &self.w_n.data, &mut an);
         mat_vec_mul_add(&r_h, &self.u_n.data, &mut an);
         let h_tilde: Vec<f32> = an.into_iter().map(|v| v.tanh()).collect();
 
-        let mut h_next = vec![0.0f32; h_dim];
-        for i in 0..h_dim {
+        let mut h_next = vec![0.0f32; self.h_dim];
+        for i in 0..self.h_dim {
             h_next[i] = (1.0 - z[i]) * h_prev[i] + z[i] * h_tilde[i];
         }
 
-        let mut logits = self.b_out.data.clone();
-        mat_vec_mul_add(&h_next, &self.w_out.data, &mut logits);
-        let probs = softmax(&logits, 1.0);
-
-        let cache = GruStepCache {
-            x_id,
+        GruLayerCache {
+            x: x.to_vec(),
             h_prev: h_prev.to_vec(),
             z,
             r,
             h_tilde,
-            h_next: h_next.clone(),
-            probs,
+            h_next,
+        }
+    }
+
+    fn backward(&mut self, c: &GruLayerCache, dh: &[f32]) -> (Vec<f32>, Vec<f32>) {
+        let h_dim = self.h_dim;
+        let mut dh_tilde = vec![0.0f32; h_dim];
+        let mut dz = vec![0.0f32; h_dim];
+        let mut dh_prev = vec![0.0f32; h_dim];
+
+        for i in 0..h_dim {
+            dh_tilde[i] = dh[i] * c.z[i];
+            dz[i] = dh[i] * (c.h_tilde[i] - c.h_prev[i]);
+            dh_prev[i] = dh[i] * (1.0 - c.z[i]);
+        }
+
+        let mut da_n = vec![0.0f32; h_dim];
+        let mut r_h = vec![0.0f32; h_dim];
+        for i in 0..h_dim {
+            da_n[i] = dh_tilde[i] * (1.0 - c.h_tilde[i] * c.h_tilde[i]);
+            r_h[i] = c.r[i] * c.h_prev[i];
+            self.b_n.grad[i] += da_n[i];
+        }
+        outer_add(&c.x, &da_n, &mut self.w_n.grad);
+        outer_add(&r_h, &da_n, &mut self.u_n.grad);
+
+        let mut d_rh = vec![0.0f32; h_dim];
+        mat_t_vec_mul_add(&self.u_n.data, &da_n, &mut d_rh);
+
+        let mut dr = vec![0.0f32; h_dim];
+        for i in 0..h_dim {
+            dr[i] = d_rh[i] * c.h_prev[i];
+            dh_prev[i] += d_rh[i] * c.r[i];
+        }
+
+        let mut da_z = vec![0.0f32; h_dim];
+        for i in 0..h_dim {
+            da_z[i] = dz[i] * c.z[i] * (1.0 - c.z[i]);
+            self.b_z.grad[i] += da_z[i];
+        }
+        outer_add(&c.x, &da_z, &mut self.w_z.grad);
+        outer_add(&c.h_prev, &da_z, &mut self.u_z.grad);
+        mat_t_vec_mul_add(&self.u_z.data, &da_z, &mut dh_prev);
+
+        let mut da_r = vec![0.0f32; h_dim];
+        for i in 0..h_dim {
+            da_r[i] = dr[i] * c.r[i] * (1.0 - c.r[i]);
+            self.b_r.grad[i] += da_r[i];
+        }
+        outer_add(&c.x, &da_r, &mut self.w_r.grad);
+        outer_add(&c.h_prev, &da_r, &mut self.u_r.grad);
+        mat_t_vec_mul_add(&self.u_r.data, &da_r, &mut dh_prev);
+
+        let mut dx = vec![0.0f32; self.in_dim];
+        mat_t_vec_mul_add(&self.w_n.data, &da_n, &mut dx);
+        mat_t_vec_mul_add(&self.w_z.data, &da_z, &mut dx);
+        mat_t_vec_mul_add(&self.w_r.data, &da_r, &mut dx);
+
+        (dx, dh_prev)
+    }
+
+    fn expand_dims(&mut self, new_in_dim: usize, new_h_dim: usize, rng: &mut Rng) {
+        let old_in = self.in_dim;
+        let old_h = self.h_dim;
+
+        // Önce giriş boyutu büyüdüyse satırları genişlet, sonra çıkış sütunlarını
+        let expand_w = |w: &[f32], r_old: usize, r_new: usize, c_old: usize, c_new: usize, rng: &mut Rng| -> Param {
+            let mut tmp = vec![0.0f32; r_new * c_new];
+            let limit = (6.0 / (r_new + c_new) as f32).sqrt() * 0.4;
+            for r in 0..r_new {
+                for c in 0..c_new {
+                    if r < r_old && c < c_old {
+                        tmp[r * c_new + c] = w[r * c_old + c];
+                    } else {
+                        tmp[r * c_new + c] = (rng.next_f32() * 2.0 - 1.0) * limit;
+                    }
+                }
+            }
+            Param::from_data(tmp)
         };
 
-        (h_next, logits, cache)
+        self.w_z = expand_w(&self.w_z.data, old_in, new_in_dim, old_h, new_h_dim, rng);
+        self.u_z = expand_square(&self.u_z.data, old_h, new_h_dim, rng);
+        self.b_z = expand_vec(&self.b_z.data, new_h_dim);
+
+        self.w_r = expand_w(&self.w_r.data, old_in, new_in_dim, old_h, new_h_dim, rng);
+        self.u_r = expand_square(&self.u_r.data, old_h, new_h_dim, rng);
+        self.b_r = expand_vec(&self.b_r.data, new_h_dim);
+
+        self.w_n = expand_w(&self.w_n.data, old_in, new_in_dim, old_h, new_h_dim, rng);
+        self.u_n = expand_square(&self.u_n.data, old_h, new_h_dim, rng);
+        self.b_n = expand_vec(&self.b_n.data, new_h_dim);
+
+        self.in_dim = new_in_dim;
+        self.h_dim = new_h_dim;
+    }
+}
+
+struct DeepGruModel {
+    vocab_size: usize,
+    embed_dim: usize,
+    hidden_dim: usize,
+    emb: Param,
+    l1: GruLayer,
+    l2: GruLayer,
+    w_out: Param,
+    b_out: Param,
+}
+
+impl DeepGruModel {
+    fn new(vocab_size: usize, embed_dim: usize, hidden_dim: usize, rng: &mut Rng) -> Self {
+        Self {
+            vocab_size,
+            embed_dim,
+            hidden_dim,
+            emb: Param::xavier(vocab_size, embed_dim, rng),
+            l1: GruLayer::new(embed_dim, hidden_dim, rng),
+            l2: GruLayer::new(hidden_dim, hidden_dim, rng),
+            w_out: Param::xavier(hidden_dim, vocab_size, rng),
+            b_out: Param::zeros(vocab_size),
+        }
+    }
+
+    fn expand_hidden(&mut self, add_neurons: usize, rng: &mut Rng) {
+        let old_h = self.hidden_dim;
+        let new_h = old_h + add_neurons;
+        self.l1.expand_dims(self.embed_dim, new_h, rng);
+        self.l2.expand_dims(new_h, new_h, rng);
+        self.w_out = expand_rows_zero(&self.w_out.data, old_h, new_h, self.vocab_size);
+        self.hidden_dim = new_h;
+    }
+
+    fn param_count(&self) -> usize {
+        self.emb.data.len()
+            + self.l1.param_count()
+            + self.l2.param_count()
+            + self.w_out.data.len()
+            + self.b_out.data.len()
+    }
+
+    fn zero_grad(&mut self) {
+        self.emb.zero_grad();
+        for p in self.l1.params_mut() {
+            p.zero_grad();
+        }
+        for p in self.l2.params_mut() {
+            p.zero_grad();
+        }
+        self.w_out.zero_grad();
+        self.b_out.zero_grad();
+    }
+
+    fn step_forward(
+        &self,
+        x_id: usize,
+        h1_prev: &[f32],
+        h2_prev: &[f32],
+    ) -> (GruLayerCache, GruLayerCache, Vec<f32>, Vec<f32>) {
+        let e_vec = &self.emb.data[x_id * self.embed_dim..(x_id + 1) * self.embed_dim];
+        let c1 = self.l1.forward(e_vec, h1_prev);
+        let c2 = self.l2.forward(&c1.h_next, h2_prev);
+
+        let mut logits = self.b_out.data.clone();
+        mat_vec_mul_add(&c2.h_next, &self.w_out.data, &mut logits);
+        let probs = softmax(&logits, 1.0);
+        (c1, c2, logits, probs)
     }
 
     fn train_sequence(&mut self, tokens: &[usize], step: usize, lr: f32) -> f32 {
         let seq_len = tokens.len() - 1;
-        let mut h = vec![0.0f32; self.hidden_dim];
+        let mut h1 = vec![0.0f32; self.hidden_dim];
+        let mut h2 = vec![0.0f32; self.hidden_dim];
         let mut caches = Vec::with_capacity(seq_len);
         let mut total_loss = 0.0f32;
 
         for t in 0..seq_len {
             let x_id = tokens[t];
             let y_id = tokens[t + 1];
-            let (h_next, _logits, cache) = self.step_forward(x_id, &h);
-            let p_target = cache.probs[y_id].max(1e-9);
-            total_loss += -p_target.ln();
-            h = h_next;
-            caches.push(cache);
+            let (c1, c2, _logits, probs) = self.step_forward(x_id, &h1, &h2);
+            total_loss += -probs[y_id].max(1e-9).ln();
+            h1 = c1.h_next.clone();
+            h2 = c2.h_next.clone();
+            caches.push((x_id, c1, c2, probs));
         }
 
         self.zero_grad();
-        let mut dh_next = vec![0.0f32; self.hidden_dim];
+        let mut dh1_next = vec![0.0f32; self.hidden_dim];
+        let mut dh2_next = vec![0.0f32; self.hidden_dim];
         let inv_len = 1.0 / seq_len as f32;
 
         for t in (0..seq_len).rev() {
             let y_id = tokens[t + 1];
-            let c = &caches[t];
-            let e_dim = self.embed_dim;
-            let h_dim = self.hidden_dim;
-            let e_vec = &self.emb.data[c.x_id * e_dim..(c.x_id + 1) * e_dim];
+            let (x_id, c1, c2, probs) = &caches[t];
 
-            let mut dlogits = c.probs.clone();
+            let mut dlogits = probs.clone();
             dlogits[y_id] -= 1.0;
             for v in &mut dlogits {
                 *v *= inv_len;
             }
 
-            outer_add(&c.h_next, &dlogits, &mut self.w_out.grad);
+            outer_add(&c2.h_next, &dlogits, &mut self.w_out.grad);
             for v in 0..self.vocab_size {
                 self.b_out.grad[v] += dlogits[v];
             }
 
-            let mut dh = dh_next.clone();
-            mat_t_vec_mul_add(&self.w_out.data, &dlogits, &mut dh);
+            let mut dh2 = dh2_next.clone();
+            mat_t_vec_mul_add(&self.w_out.data, &dlogits, &mut dh2);
 
-            let mut dh_tilde = vec![0.0f32; h_dim];
-            let mut dz = vec![0.0f32; h_dim];
-            let mut dh_prev = vec![0.0f32; h_dim];
-
-            for i in 0..h_dim {
-                dh_tilde[i] = dh[i] * c.z[i];
-                dz[i] = dh[i] * (c.h_tilde[i] - c.h_prev[i]);
-                dh_prev[i] = dh[i] * (1.0 - c.z[i]);
+            let (dh1_from_l2, dh2_prev) = self.l2.backward(c2, &dh2);
+            let mut dh1 = dh1_next.clone();
+            for i in 0..self.hidden_dim {
+                dh1[i] += dh1_from_l2[i];
             }
 
-            let mut da_n = vec![0.0f32; h_dim];
-            let mut r_h = vec![0.0f32; h_dim];
-            for i in 0..h_dim {
-                da_n[i] = dh_tilde[i] * (1.0 - c.h_tilde[i] * c.h_tilde[i]);
-                r_h[i] = c.r[i] * c.h_prev[i];
-                self.b_n.grad[i] += da_n[i];
-            }
-            outer_add(e_vec, &da_n, &mut self.w_n.grad);
-            outer_add(&r_h, &da_n, &mut self.u_n.grad);
-
-            let mut d_rh = vec![0.0f32; h_dim];
-            mat_t_vec_mul_add(&self.u_n.data, &da_n, &mut d_rh);
-
-            let mut dr = vec![0.0f32; h_dim];
-            for i in 0..h_dim {
-                dr[i] = d_rh[i] * c.h_prev[i];
-                dh_prev[i] += d_rh[i] * c.r[i];
-            }
-
-            let mut da_z = vec![0.0f32; h_dim];
-            for i in 0..h_dim {
-                da_z[i] = dz[i] * c.z[i] * (1.0 - c.z[i]);
-                self.b_z.grad[i] += da_z[i];
-            }
-            outer_add(e_vec, &da_z, &mut self.w_z.grad);
-            outer_add(&c.h_prev, &da_z, &mut self.u_z.grad);
-            mat_t_vec_mul_add(&self.u_z.data, &da_z, &mut dh_prev);
-
-            let mut da_r = vec![0.0f32; h_dim];
-            for i in 0..h_dim {
-                da_r[i] = dr[i] * c.r[i] * (1.0 - c.r[i]);
-                self.b_r.grad[i] += da_r[i];
-            }
-            outer_add(e_vec, &da_r, &mut self.w_r.grad);
-            outer_add(&c.h_prev, &da_r, &mut self.u_r.grad);
-            mat_t_vec_mul_add(&self.u_r.data, &da_r, &mut dh_prev);
-
-            let mut de = vec![0.0f32; e_dim];
-            mat_t_vec_mul_add(&self.w_n.data, &da_n, &mut de);
-            mat_t_vec_mul_add(&self.w_z.data, &da_z, &mut de);
-            mat_t_vec_mul_add(&self.w_r.data, &da_r, &mut de);
-            let emb_grad_slice = &mut self.emb.grad[c.x_id * e_dim..(c.x_id + 1) * e_dim];
-            for i in 0..e_dim {
+            let (de, dh1_prev) = self.l1.backward(c1, &dh1);
+            let emb_grad_slice = &mut self.emb.grad[x_id * self.embed_dim..(x_id + 1) * self.embed_dim];
+            for i in 0..self.embed_dim {
                 emb_grad_slice[i] += de[i];
             }
 
-            dh_next = dh_prev;
+            dh1_next = dh1_prev;
+            dh2_next = dh2_prev;
         }
 
         self.clip_and_adam_step(step, lr);
@@ -540,7 +662,19 @@ impl GruModel {
     fn clip_and_adam_step(&mut self, step: usize, lr: f32) {
         let max_norm = 5.0f32;
         let mut norm_sq = 0.0f32;
-        for p in self.all_params_mut() {
+
+        let mut all: Vec<&mut Param> = Vec::with_capacity(21);
+        all.push(&mut self.emb);
+        for p in self.l1.params_mut() {
+            all.push(p);
+        }
+        for p in self.l2.params_mut() {
+            all.push(p);
+        }
+        all.push(&mut self.w_out);
+        all.push(&mut self.b_out);
+
+        for p in &all {
             for &g in &p.grad {
                 norm_sq += g * g;
             }
@@ -555,7 +689,7 @@ impl GruModel {
         let b1_corr = 1.0 - beta1.powi(t);
         let b2_corr = 1.0 - beta2.powi(t);
 
-        for p in self.all_params_mut() {
+        for p in all {
             for i in 0..p.data.len() {
                 let g = p.grad[i] * scale;
                 p.m[i] = beta1 * p.m[i] + (1.0 - beta1) * g;
@@ -567,46 +701,75 @@ impl GruModel {
         }
     }
 
-    fn generate(&self, vocab: &Vocab, prompt: &str, temp: f32, max_len: usize, rng: &mut Rng) -> String {
+    fn generate(
+        &self,
+        vocab: &Vocab,
+        prompt: &str,
+        temp: f32,
+        max_tokens: usize,
+        rng: &mut Rng,
+    ) -> String {
         let prompt_ids = vocab.encode(prompt);
-        let mut h = vec![0.0f32; self.hidden_dim];
+        let mut h1 = vec![0.0f32; self.hidden_dim];
+        let mut h2 = vec![0.0f32; self.hidden_dim];
         let mut last_logits = vec![0.0f32; self.vocab_size];
 
         for &id in &prompt_ids {
-            let (h_next, logits, _) = self.step_forward(id, &h);
-            h = h_next;
+            let (c1, c2, logits, _) = self.step_forward(id, &h1, &h2);
+            h1 = c1.h_next;
+            h2 = c2.h_next;
             last_logits = logits;
         }
 
-        let mut output = String::new();
-        for _ in 0..max_len {
-            let probs = softmax(&last_logits, temp);
-            let r = rng.next_f32();
+        let mut generated_ids = Vec::new();
+        for _ in 0..max_tokens {
+            // Repetition penalty + <UNK> bastırma
+            let mut adj = last_logits.clone();
+            adj[0] = -1e9; // <S>
+            adj[1] = -1e9; // <C>
+            adj[3] = -1e9; // <UNK>
+            for &prev_id in &generated_ids {
+                if adj[prev_id] > 0.0 {
+                    adj[prev_id] /= 1.25;
+                } else {
+                    adj[prev_id] *= 1.25;
+                }
+            }
+
+            // Top-K (k=15) filtreleme
+            let probs_all = softmax(&adj, temp);
+            let mut indexed: Vec<(usize, f32)> = probs_all.into_iter().enumerate().collect();
+            indexed.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            indexed.truncate(15);
+
+            let sum_k: f32 = indexed.iter().map(|x| x.1).sum();
+            let r = rng.next_f32() * sum_k;
             let mut cdf = 0.0f32;
-            let mut next_id = probs.len() - 1;
-            for (idx, &p) in probs.iter().enumerate() {
-                cdf += p;
+            let mut next_id = indexed[0].0;
+            for (idx, p) in &indexed {
+                cdf += *p;
                 if r <= cdf {
-                    next_id = idx;
+                    next_id = *idx;
                     break;
                 }
             }
 
-            if next_id == 2 || next_id == 0 {
-                break;
+            if next_id == 2 {
+                break; // <B>
             }
-            output.push_str(vocab.decode_token(next_id));
+            generated_ids.push(next_id);
 
-            let (h_next, logits, _) = self.step_forward(next_id, &h);
-            h = h_next;
+            let (c1, c2, logits, _) = self.step_forward(next_id, &h1, &h2);
+            h1 = c1.h_next;
+            h2 = c2.h_next;
             last_logits = logits;
         }
-        output
+        vocab.detokenize(&generated_ids)
     }
 
     fn save_bin(&self, vocab: &Vocab, path: &str) -> io::Result<()> {
         let mut f = File::create(path)?;
-        f.write_all(b"MLLM")?;
+        f.write_all(b"MLL2")?; // 2-Katmanlı Word-Level GRU formatı
         f.write_all(&(vocab.tokens.len() as u32).to_le_bytes())?;
         for tok in &vocab.tokens {
             let bytes = tok.as_bytes();
@@ -618,15 +781,12 @@ impl GruModel {
 
         let tensors = [
             &self.emb.data,
-            &self.w_z.data,
-            &self.u_z.data,
-            &self.b_z.data,
-            &self.w_r.data,
-            &self.u_r.data,
-            &self.b_r.data,
-            &self.w_n.data,
-            &self.u_n.data,
-            &self.b_n.data,
+            &self.l1.w_z.data, &self.l1.u_z.data, &self.l1.b_z.data,
+            &self.l1.w_r.data, &self.l1.u_r.data, &self.l1.b_r.data,
+            &self.l1.w_n.data, &self.l1.u_n.data, &self.l1.b_n.data,
+            &self.l2.w_z.data, &self.l2.u_z.data, &self.l2.b_z.data,
+            &self.l2.w_r.data, &self.l2.u_r.data, &self.l2.b_r.data,
+            &self.l2.w_n.data, &self.l2.u_n.data, &self.l2.b_n.data,
             &self.w_out.data,
             &self.b_out.data,
         ];
@@ -643,7 +803,7 @@ impl GruModel {
         let mut f = File::open(path)?;
         let mut magic = [0u8; 4];
         f.read_exact(&mut magic)?;
-        if &magic != b"MLLM" {
+        if &magic != b"MLL2" {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "Geçersiz model.bin"));
         }
 
@@ -684,15 +844,24 @@ impl GruModel {
         };
 
         model.emb.data = read_vec(&mut f)?;
-        model.w_z.data = read_vec(&mut f)?;
-        model.u_z.data = read_vec(&mut f)?;
-        model.b_z.data = read_vec(&mut f)?;
-        model.w_r.data = read_vec(&mut f)?;
-        model.u_r.data = read_vec(&mut f)?;
-        model.b_r.data = read_vec(&mut f)?;
-        model.w_n.data = read_vec(&mut f)?;
-        model.u_n.data = read_vec(&mut f)?;
-        model.b_n.data = read_vec(&mut f)?;
+        model.l1.w_z.data = read_vec(&mut f)?;
+        model.l1.u_z.data = read_vec(&mut f)?;
+        model.l1.b_z.data = read_vec(&mut f)?;
+        model.l1.w_r.data = read_vec(&mut f)?;
+        model.l1.u_r.data = read_vec(&mut f)?;
+        model.l1.b_r.data = read_vec(&mut f)?;
+        model.l1.w_n.data = read_vec(&mut f)?;
+        model.l1.u_n.data = read_vec(&mut f)?;
+        model.l1.b_n.data = read_vec(&mut f)?;
+        model.l2.w_z.data = read_vec(&mut f)?;
+        model.l2.u_z.data = read_vec(&mut f)?;
+        model.l2.b_z.data = read_vec(&mut f)?;
+        model.l2.w_r.data = read_vec(&mut f)?;
+        model.l2.u_r.data = read_vec(&mut f)?;
+        model.l2.b_r.data = read_vec(&mut f)?;
+        model.l2.w_n.data = read_vec(&mut f)?;
+        model.l2.u_n.data = read_vec(&mut f)?;
+        model.l2.b_n.data = read_vec(&mut f)?;
         model.w_out.data = read_vec(&mut f)?;
         model.b_out.data = read_vec(&mut f)?;
 
@@ -703,44 +872,7 @@ impl GruModel {
 const EMBEDDED_DATASET: &str = "\
 <S>merhaba kanka nasılsın<C>iyiyim kanka senden naber<B>
 <S>selam kanka<C>selam kanka hoş geldin<B>
-<S>naber kanka<C>iyidir kanka yuvarlanıp gidiyoruz sen nasılsın<B>
-<S>günaydın kanka<C>günaydın kanka kahveni içtin mi<B>
-<S>iyi geceler kanka<C>iyi geceler kanka tatlı rüyalar<B>
-<S>ne yapıyorsun kanka<C>kod yazıyorum kanka senin işler nasıl<B>
-<S>bugün hava nasıl<C>güneşli ve güzel kanka tam yürüyüş havası<B>
-<S>çok yoruldum kanka<C>biraz dinlen kanka çay koyayım mı<B>
-<S>karnım çok aç<C>hadi gidip güzel bir döner yiyelim kanka<B>
-<S>kahve içelim mi<C>olur kanka sade mi orta mı içersin<B>
-<S>çay var mı<C>taze demledim kanka gel hemen içelim<B>
-<S>ders çalışmam lazım<C>telefonu bırak ve odaklan kanka başarırsın<B>
-<S>sınav nasıl geçti<C>fena değildi kanka yüksek bekliyorum<B>
 <S>rust dili nasıl<C>çok hızlı ve güvenli kanka öğrenmeye değer<B>
-<S>yapay zeka zor mu<C>matematiği anlayınca çok keyifli oluyor kanka<B>
-<S>kod çalışmıyor kanka<C>sakin ol kanka hatayı satır satır inceleyelim<B>
-<S>bugün planın ne<C>akşam arkadaşlarla buluşacağız kanka<B>
-<S>film önerir misin<C>bilim kurgu seviyorsan yıldızlararası izle kanka<B>
-<S>müzik dinliyor musun<C>evet kanka çalışırken lo-fi açıyorum<B>
-<S>canım sıkılıyor<C>gel biraz oyun oynayalım ya da sohbet edelim kanka<B>
-<S>spor yapıyor musun<C>haftada üç gün koşuya çıkıyorum kanka<B>
-<S>uykum geldi kanka<C>git uyu kanka yarın erken kalkacaksın<B>
-<S>param kalmadı<C>bu ay biraz kemer sıkmak lazım kanka<B>
-<S>tatil ne zaman<C>az kaldı kanka yazı bekliyoruz<B>
-<S>istanbul mu ankara mı<C>ikisinin de ayrı havası var kanka<B>
-<S>beşiktaş mı fenerbahçe mi galatasaray mı<C>ben güzel futbolun tarafındayım kanka<B>
-<S>adın ne kanka<C>benim adım mini llm kanka senin kankayım<B>
-<S>kimsin sen<C>sıfırdan rust ile yazılmış yerli mini dil modeliyim kanka<B>
-<S>teşekkür ederim kanka<C>rica ederim kanka her zaman buradayım<B>
-<S>eyvallah kanka<C>eyvallah kanka görüşürüz yine<B>
-<S>görüşürüz kanka<C>kendine iyi bak kanka hoşça kal<B>
-<S>yardım eder misin<C>tabii kanka ne konuda yardım lazım<B>
-<S>kafam karıştı<C>anlat kanka beraber çözelim olayı<B>
-<S>şaka yapıyorsun<C>yok kanka ciddiyim gerçekten öyle oldu<B>
-<S>harikasın kanka<C>sen de öylesin kanka eyvallah<B>
-<S>başım ağrıyor<C>su içip biraz ekran başından kalk kanka<B>
-<S>oyun oynayalım mı<C>olur kanka hangi oyunu açalım<B>
-<S>bilgisayar çok yavaş<C>gereksiz programları kapatıp temizlik yap kanka<B>
-<S>kitap okuyor musun<C>evet kanka bu ara bilim ve tarih okuyorum<B>
-<S>akşam ne yiyelim<C>mantı ya da pide güzel gider kanka<B>
 ";
 
 fn load_dataset() -> (String, &'static str) {
@@ -758,9 +890,9 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     let train_only = args.iter().any(|a| a == "--train-only");
 
-    println!("====================================================");
-    println!("  Saf Rust Mini-LLM (Char-Level GRU) Başlatılıyor");
-    println!("====================================================");
+    println!("=========================================================");
+    println!("  Saf Rust Mini-LLM (2 Katmanlı Word-Level GRU)");
+    println!("=========================================================");
 
     let mut rng = Rng::from_time();
     let model_path = "model.bin";
@@ -769,7 +901,7 @@ fn main() {
 
     if !train_only && Path::new(model_path).exists() {
         println!("\nDiskte kayıtlı '{}' bulundu.", model_path);
-        print!("  [1] Kayıtlı modeli yükle ve doğrudan sohbet et\n  [2] Sıfırdan yeniden eğit\nSeçiminiz (1/2): ");
+        print!("  [1] Kayıtlı modeli yükle ve sohbet et\n  [2] Sıfırdan eğit\nSeçiminiz (1/2): ");
         io::stdout().flush().unwrap();
         let mut choice = String::new();
         io::stdin().read_line(&mut choice).unwrap();
@@ -782,38 +914,38 @@ fn main() {
 
     let (model, vocab) = if should_train {
         let (corpus, source_name) = load_dataset();
-        let mut vocab = Vocab::from_corpus(&corpus);
-        let embed_dim = 48;
-        let initial_hidden_dim = 144;
+        let max_vocab = 10000; // Maksimum 10.000 kelimelik dev sözlük
+        let mut vocab = Vocab::from_corpus(&corpus, max_vocab);
+        let embed_dim = 128;
+        let initial_hidden_dim = 320;
         let mut init_rng = Rng::new(42);
 
         let (mut model, prev_params, prev_h, mode_label, total_steps, lr) = if continue_from_saved {
-            if let Ok((mut loaded_m, loaded_v)) = GruModel::load_bin(model_path) {
+            if let Ok((mut loaded_m, loaded_v)) = DeepGruModel::load_bin(model_path) {
                 if loaded_v.len() == vocab.len() {
                     vocab = loaded_v;
                     let old_p = loaded_m.param_count();
                     let old_h = loaded_m.hidden_dim;
-                    // Her gece gizli katmanı +4 nöron büyüt (maksimum 256 nöron)
-                    if old_h < 256 {
-                        loaded_m.expand_hidden(4, &mut rng);
-                        (loaded_m, old_p, old_h, "Gece Büyümesi (+4 Nöron & Fine-Tune)", 1500usize, 0.0015f32)
+                    if old_h < 512 {
+                        loaded_m.expand_hidden(16, &mut rng);
+                        (loaded_m, old_p, old_h, "Gece Büyümesi (+16 Nöron/Katman & Fine-Tune)", 1200usize, 0.0012f32)
                     } else {
-                        (loaded_m, old_p, old_h, "Gece Eğitimi (Maksimum Kapasite)", 1500usize, 0.0012f32)
+                        (loaded_m, old_p, old_h, "Gece Eğitimi (Maksimum 512 Nöron)", 1200usize, 0.001f32)
                     }
                 } else {
-                    let m = GruModel::new(vocab.len(), embed_dim, initial_hidden_dim, &mut init_rng);
+                    let m = DeepGruModel::new(vocab.len(), embed_dim, initial_hidden_dim, &mut init_rng);
                     let p = m.param_count();
-                    (m, p, initial_hidden_dim, "Yeni Alfabe -> Sıfırdan Eğitim", 3000usize, 0.003f32)
+                    (m, p, initial_hidden_dim, "Yeni Sözlük -> Sıfırdan Eğitim", 2000usize, 0.0025f32)
                 }
             } else {
-                let m = GruModel::new(vocab.len(), embed_dim, initial_hidden_dim, &mut init_rng);
+                let m = DeepGruModel::new(vocab.len(), embed_dim, initial_hidden_dim, &mut init_rng);
                 let p = m.param_count();
-                (m, p, initial_hidden_dim, "İlk Kurulum Eğitimi (~100K)", 3000usize, 0.003f32)
+                (m, p, initial_hidden_dim, "İlk Kurulum Eğitimi (2 Katmanlı GRU)", 2000usize, 0.0025f32)
             }
         } else {
-            let m = GruModel::new(vocab.len(), embed_dim, initial_hidden_dim, &mut init_rng);
+            let m = DeepGruModel::new(vocab.len(), embed_dim, initial_hidden_dim, &mut init_rng);
             let p = m.param_count();
-            (m, p, initial_hidden_dim, "İlk Kurulum Eğitimi (~100K)", 3000usize, 0.003f32)
+            (m, p, initial_hidden_dim, "İlk Kurulum Eğitimi (2 Katmanlı GRU)", 2000usize, 0.0025f32)
         };
 
         let new_params = model.param_count();
@@ -830,8 +962,8 @@ fn main() {
         println!("\nEğitim Modu       : {}", mode_label);
         println!("Veri Kaynağı      : {}", source_name);
         println!("Örnek Sayısı      : {}", samples.len());
-        println!("Alfabe Boyutu (V) : {}", vocab.len());
-        println!("Gizli Katman (H)  : {} -> {}", prev_h, model.hidden_dim);
+        println!("Kelime Dağarcığı  : {} kelime", vocab.len());
+        println!("Gizli Katman (H)  : {} -> {} nöron (x2 katman)", prev_h, model.hidden_dim);
         println!("Toplam Parametre  : {} (+{} yeni)", new_params, added_params);
         println!("\nEğitim başlıyor...\n");
 
@@ -854,37 +986,47 @@ fn main() {
         println!("\nModel '{}' dosyasına kaydedildi.", model_path);
 
         let (loaded_model, loaded_vocab) =
-            GruModel::load_bin(model_path).expect("model.bin okunamadı");
+            DeepGruModel::load_bin(model_path).expect("model.bin okunamadı");
 
         let test_q1 = "merhaba kanka nasılsın";
-        let test_a1 = loaded_model.generate(&loaded_vocab, &format!("<S>{}<C>", test_q1), 0.4, 100, &mut rng);
+        let test_a1 = loaded_model.generate(&loaded_vocab, &format!("<S>{}<C>", test_q1), 0.5, 40, &mut rng);
         let test_q2 = "rust dili nasıl";
-        let test_a2 = loaded_model.generate(&loaded_vocab, &format!("<S>{}<C>", test_q2), 0.4, 100, &mut rng);
+        let test_a2 = loaded_model.generate(&loaded_vocab, &format!("<S>{}<C>", test_q2), 0.5, 40, &mut rng);
 
         let status_text = format!(
-            "MODE=\"{}\"\nSOURCE=\"{}\"\nSAMPLES={}\nVOCAB={}\nPREV_H={}\nNEW_H={}\nPREV_PARAMS={}\nPARAMS={}\nADDED_PARAMS={}\nSTEPS={}\nLOSS={:.4}\nQ1=\"{}\"\nA1=\"{}\"\nQ2=\"{}\"\nA2=\"{}\"\n",
-            mode_label,
-            source_name,
-            samples.len(),
-            loaded_vocab.len(),
-            prev_h,
-            loaded_model.hidden_dim,
-            prev_params,
+            "PARAMS={}\nVOCAB={}\nLOSS={:.4}\n",
             loaded_model.param_count(),
-            added_params,
-            total_steps,
-            last_avg_loss,
-            test_q1,
-            test_a1,
-            test_q2,
-            test_a2
+            loaded_vocab.len(),
+            last_avg_loss
         );
         let _ = std::fs::write("status.txt", &status_text);
 
         if let Ok(pages_url) = env::var("PAGES_URL") {
             let now_tr = env::var("NOW_TR").unwrap_or_else(|_| "Güncel".to_string());
             let readme_content = format!(
-                "# Saf Rust Mini-LLM (Her Gece Büyüyen Yapay Zeka)\n\nHarici hiçbir kütüphane (`Cargo.toml` / crate) olmadan sıfırdan yazılmış Türkçe Char-Level GRU dil modeli. İlk kurulumda **~100.000 parametre** ile başlar; her commit'te ve her gece otomatik olarak uyanıp gizli katmanını **+4 nöron** büyütür, `model.bin` dosyasını yeniden eğitir, bu `README.md` dosyasını anlık verilerle günceller ve canlı sohbet arayüzünü yayınlar.\n\n## Canlı Sohbet (GitHub Pages)\n- **Web Arayüzü:** [{pages_url}]({pages_url})\n\n## Anlık Model Durumu\n| Özellik | Değer |\n| :--- | :--- |\n| **Son Güncelleme** | `{now_tr}` |\n| **Eğitim Modu** | {mode_label} |\n| **Toplam Parametre** | **{params}** (Önceki: {prev_params}, Eklenen: +{added_params}) |\n| **Gizli Katman (Nöron)** | {prev_h} → **{new_h}** nöron |\n| **Alfabe Boyutu (V)** | {vocab_len} karakter (Türkçe dahil) |\n| **Veri Kaynağı** | `{source_name}` ({samples_len} örnek) |\n| **Son Tur Adımı** | {total_steps} adım |\n| **Son Ortalama Loss** | `{loss:.4}` |\n\n## Anlık Örnek Çıktılar\n- **Sen:** `{test_q1}`  \n  **Kanka:** `{test_a1}`\n- **Sen:** `{test_q2}`  \n  **Kanka:** `{test_a2}`\n\n## Mobil Kullanım (3 Adım)\n1. **Settings → Pages → Build and deployment → Source** ayarını **GitHub Actions** yapın (ilk yüklemede otomatik çalışır).\n2. Veri setini büyütmek için mobilden `sohbet.txt` dosyasını düzenleyip commit atın (her commit'te model ve `README.md` yenilenir).\n3. Her gece **03:00 (TRT)**'te GitHub Actions otomatik çalışır ve nöron/parametre sayısını artırır.\n",
+                "# Saf Rust Mini-LLM (2 Katmanlı Word-Level GRU)\n\n\
+Harici hiçbir kütüphane (`Cargo.toml` / crate) olmadan sıfırdan yazılmış **milyon+ parametreli**, geniş kelime dağarcıklı Türkçe yapay zeka modeli. Her commit'te ve her gece **03:00 (TRT)**'te otomatik olarak eğitilir, her katmanına **+16 nöron** ekleyerek büyür ve canlı web arayüzünü yayınlar.\n\n\
+## Canlı Sohbet (GitHub Pages)\n\
+- **Web Arayüzü:** [{pages_url}]({pages_url})\n\n\
+## Anlık Model Durumu\n\
+| Özellik | Değer |\n\
+| :--- | :--- |\n\
+| **Son Güncelleme** | `{now_tr}` |\n\
+| **Mimari** | 2 Katmanlı Word-Level GRU (Top-K + Repetition Penalty) |\n\
+| **Eğitim Modu** | {mode_label} |\n\
+| **Toplam Parametre** | **{params}** (Önceki: {prev_params}, Eklenen: +{added_params}) |\n\
+| **Gizli Katman (H)** | {prev_h} → **{new_h}** nöron (x2 katman) |\n\
+| **Kelime Dağarcığı (V)** | **{vocab_len} kelime** |\n\
+| **Veri Kaynağı** | `{source_name}` ({samples_len} örnek) |\n\
+| **Son Tur Adımı** | {total_steps} adım |\n\
+| **Son Ortalama Loss** | `{loss:.4}` |\n\n\
+## Anlık Örnek Çıktılar\n\
+- **Sen:** `{test_q1}`  \n  **Kanka:** `{test_a1}`\n\
+- **Sen:** `{test_q2}`  \n  **Kanka:** `{test_a2}`\n\n\
+## Mobil Kullanım (3 Adım)\n\
+1. **Settings → Pages → Build and deployment → Source** ayarını **GitHub Actions** yapın.\n\
+2. Veri setini büyütmek için `sohbet.txt` dosyasını güncelleyip commit atın (her commit'te model ve `README.md` yenilenir).\n\
+3. Her gece **03:00 (TRT)**'te GitHub Actions otomatik çalışır ve nöron/parametre sayısını artırır.\n",
                 pages_url = pages_url,
                 now_tr = now_tr,
                 mode_label = mode_label,
@@ -907,16 +1049,17 @@ fn main() {
         }
 
         println!(
-            "Doğrulama: '{}' diskten başarıyla tekrar okundu ({} parametre).\n",
+            "Doğrulama: '{}' diskten tekrar okundu ({} parametre, {} kelime).\n",
             model_path,
-            loaded_model.param_count()
+            loaded_model.param_count(),
+            loaded_vocab.len()
         );
         (loaded_model, loaded_vocab)
     } else {
         let (loaded_model, loaded_vocab) =
-            GruModel::load_bin(model_path).expect("model.bin okunamadı");
+            DeepGruModel::load_bin(model_path).expect("model.bin okunamadı");
         println!(
-            "\n'{}' yüklendi ({} parametre, V={}).",
+            "\n'{}' yüklendi ({} parametre, {} kelime).",
             model_path,
             loaded_model.param_count(),
             loaded_vocab.len()
@@ -929,10 +1072,10 @@ fn main() {
     }
 
     let mut temperature = 0.6f32;
-    println!("====================================================");
-    println!("  Kanka ile Sohbet Başladı! (Mevcut Temperature: {:.2})", temperature);
+    println!("=========================================================");
+    println!("  Kanka ile Sohbet Başladı! (Temperature: {:.2})", temperature);
     println!("  Komutlar: '/temp 0.8' (yaratıcılık), '/cikis' (çıkış)");
-    println!("====================================================\n");
+    println!("=========================================================\n");
 
     let stdin = io::stdin();
     loop {
@@ -961,8 +1104,8 @@ fn main() {
             continue;
         }
 
-        let prompt = format!("<S>{}<C>", trimmed.to_lowercase());
-        let reply = model.generate(&vocab, &prompt, temperature, 150, &mut rng);
+        let prompt = format!("<S>{}<C>", trimmed);
+        let reply = model.generate(&vocab, &prompt, temperature, 40, &mut rng);
         println!("Kanka: {}\n", reply);
     }
 }
