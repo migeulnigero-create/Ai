@@ -38,7 +38,9 @@ jobs:
           cat orig_out.txt
           echo "--- Obfuscated VM Ciktisi ---"
           cat obf_out.txt
-          diff -u orig_out.txt obf_out.txt
+                    diff -u orig_out.txt obf_out.txt
+          echo "--- Luau (+=) Obfuscated Ornek Testi ---"
+          lua5.1 docs/sample_obfuscated.luau
           echo "TUM LUAU TESTLERI %100 BASARILI!"
 
       - name: WASM VM Obfuscator motorunu derle (harici crate yok)
