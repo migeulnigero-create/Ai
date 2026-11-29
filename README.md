@@ -1,6 +1,8 @@
-# God-Level Luau VM Obfuscator v2 (Saf Rust + WebAssembly)
+# All-in-One Multi-Tool (Web + Python CLI)
 
-Harici hiçbir kütüphane (`Cargo.toml` / crate) olmadan sıfırdan Saf Rust ile yazılmış, **Upvalue (Closure)**, **Çoklu Dönüş (`a, b = f()`)**, **For-In Döngüleri**, **Hex Rolling-XOR Sabit Şifreleme**, **Junk Opcode** ve **Anti-Tamper** korumalı Register-Tabanlı VM Obfuscator.
+GitHub Pages üzerinde çalışan tarayıcı içi **Multi-Tool** web sitesi ve tam özellikli `multi_tool.py` CLI aracı.
 
-## Doğrulama Testleri (CI)
-GitHub Actions her push işleminde `test_suite.luau` dosyasını (değişkenler, döngüler, tablolar, `ipairs`, metot çağrıları, upvalue closure'lar, çoklu dönüşler, özyineleme) hem orijinal hem de obfuscate edilmiş haliyle çalıştırıp çıktıları `diff` ile karşılaştırarak **%100 uyumluluğu** otomatik doğrular.
+## Kurulum (GitHub Pages)
+1. ZIP'i açıp tüm dosyaları (`.github/` dahil) yeni bir GitHub reposuna yükleyin.
+2. **Settings → Pages → Build and deployment → Source** ayarını **GitHub Actions** yapın.
+3. Yayınlanan linkten web araçlarını doğrudan kullanabilir veya siteden `multi_tool.py` dosyasını indirebilirsiniz.
