@@ -33,7 +33,7 @@ impl Rng {
 
     pub fn gen_ident(&mut self, len: usize) -> String {
         let chars = [b'l', b'I', b'1', b'O', b'0', b'_'];
-        let mut s = String::with_capacity(len + 1);
+        let mut s = String::with_capacity(len + 2);
         s.push('_');
         s.push(if self.next_u64() % 2 == 0 { 'l' } else { 'I' });
         for _ in 0..len {
@@ -60,10 +60,8 @@ enum Tok {
     Ident(String),
     Num(f64),
     Str(String),
-    // Keywords
     Local, Function, If, Then, Elseif, Else, End, While, Do, For, In,
     Return, Break, True, False, Nil, And, Or, Not, Repeat, Until,
-    // Operators
     Plus, Minus, Star, Slash, Percent, Caret, DotDot, Hash,
     EqEq, TildeEq, Lt, Le, Gt, Ge, Eq,
     PlusEq, MinusEq, StarEq, SlashEq, DotDotEq,
@@ -84,7 +82,6 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
             i += 1;
             continue;
         }
-        // Comments: --[[ ... ]] or -- ...
         if b == b'-' && i + 1 < n && bytes[i + 1] == b'-' {
             i += 2;
             if i + 1 < n && bytes[i] == b'[' && bytes[i + 1] == b'[' {
@@ -100,7 +97,6 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
             }
             continue;
         }
-        // Long string [[ ... ]]
         if b == b'[' && i + 1 < n && bytes[i + 1] == b'[' {
             i += 2;
             let start = i;
@@ -112,7 +108,6 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
             toks.push(Tok::Str(s));
             continue;
         }
-        // Quoted string
         if b == b'"' || b == b'\'' {
             let quote = b;
             i += 1;
@@ -143,7 +138,6 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
             toks.push(Tok::Str(s));
             continue;
         }
-        // Numbers
         if b.is_ascii_digit() || (b == b'.' && i + 1 < n && bytes[i + 1].is_ascii_digit()) {
             let start = i;
             if b == b'0' && i + 1 < n && (bytes[i + 1] == b'x' || bytes[i + 1] == b'X') {
@@ -151,20 +145,17 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
                 while i < n && bytes[i].is_ascii_hexdigit() {
                     i += 1;
                 }
-                let hex_str = &src[start + 2..i];
-                let val = u64::from_str_radix(hex_str, 16).unwrap_or(0) as f64;
+                let val = u64::from_str_radix(&src[start + 2..i], 16).unwrap_or(0) as f64;
                 toks.push(Tok::Num(val));
             } else {
                 while i < n && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
                     i += 1;
                 }
-                let num_str = &src[start..i];
-                let val = num_str.parse::<f64>().unwrap_or(0.0);
+                let val = src[start..i].parse::<f64>().unwrap_or(0.0);
                 toks.push(Tok::Num(val));
             }
             continue;
         }
-        // Identifiers & Keywords
         if b.is_ascii_alphabetic() || b == b'_' {
             let start = i;
             while i < n && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
@@ -198,7 +189,6 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
             toks.push(tok);
             continue;
         }
-        // Multi-char operators
         let two = if i + 1 < n { &bytes[i..i + 2] } else { b"" };
         if two == b"==" { toks.push(Tok::EqEq); i += 2; continue; }
         if two == b"~=" { toks.push(Tok::TildeEq); i += 2; continue; }
@@ -247,7 +237,7 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
 }
 
 // ============================================================================
-// 3. LUAU AST & RECURSIVE-DESCENT PARSER
+// 3. LUAU AST & PARSER (Upvalue + ForIn + MultiReturn Destekli)
 // ============================================================================
 #[derive(Clone, Debug)]
 enum BinOp {
@@ -294,6 +284,7 @@ enum Stmt {
     While(Expr, Vec<Stmt>),
     Repeat(Vec<Stmt>, Expr),
     ForNum(String, Expr, Expr, Option<Expr>, Vec<Stmt>),
+    ForIn(Vec<String>, Vec<Expr>, Vec<Stmt>),
     Return(Vec<Expr>),
     Break,
     LocalFunc(String, Vec<String>, Vec<Stmt>),
@@ -459,23 +450,44 @@ impl Parser {
             }
             Tok::For => {
                 self.next();
-                let var = match self.next() {
+                let first_var = match self.next() {
                     Tok::Ident(s) => s,
                     other => return Err(format!("For döngü değişkeni bekleniyordu: {:?}", other)),
                 };
-                self.expect(&Tok::Eq)?;
-                let start = self.parse_expr()?;
-                self.expect(&Tok::Comma)?;
-                let end = self.parse_expr()?;
-                let step = if self.eat(&Tok::Comma) {
-                    Some(self.parse_expr()?)
+                if self.eat(&Tok::Eq) {
+                    let start = self.parse_expr()?;
+                    self.expect(&Tok::Comma)?;
+                    let end = self.parse_expr()?;
+                    let step = if self.eat(&Tok::Comma) {
+                        Some(self.parse_expr()?)
+                    } else {
+                        None
+                    };
+                    self.expect(&Tok::Do)?;
+                    let body = self.parse_block(&[Tok::End])?;
+                    self.expect(&Tok::End)?;
+                    Ok(Stmt::ForNum(first_var, start, end, step, body))
                 } else {
-                    None
-                };
-                self.expect(&Tok::Do)?;
-                let body = self.parse_block(&[Tok::End])?;
-                self.expect(&Tok::End)?;
-                Ok(Stmt::ForNum(var, start, end, step, body))
+                    let mut vars = vec![first_var];
+                    while self.eat(&Tok::Comma) {
+                        match self.next() {
+                            Tok::Ident(s) => vars.push(s),
+                            other => return Err(format!("For-in değişkeni bekleniyordu: {:?}", other)),
+                        }
+                    }
+                    self.expect(&Tok::In)?;
+                    let mut iters = Vec::new();
+                    loop {
+                        iters.push(self.parse_expr()?);
+                        if !self.eat(&Tok::Comma) {
+                            break;
+                        }
+                    }
+                    self.expect(&Tok::Do)?;
+                    let body = self.parse_block(&[Tok::End])?;
+                    self.expect(&Tok::End)?;
+                    Ok(Stmt::ForIn(vars, iters, body))
+                }
             }
             Tok::Return => {
                 self.next();
@@ -531,9 +543,7 @@ impl Parser {
         }
     }
 
-    fn parse_expr(&mut self) -> Result<Expr, String> {
-        self.parse_or()
-    }
+    fn parse_expr(&mut self) -> Result<Expr, String> { self.parse_or() }
 
     fn parse_or(&mut self) -> Result<Expr, String> {
         let mut lhs = self.parse_and()?;
@@ -615,18 +625,9 @@ impl Parser {
 
     fn parse_unary(&mut self) -> Result<Expr, String> {
         match self.peek() {
-            Tok::Minus => {
-                self.next();
-                Ok(Expr::Un(UnOp::Neg, Box::new(self.parse_unary()?)))
-            }
-            Tok::Not => {
-                self.next();
-                Ok(Expr::Un(UnOp::Not, Box::new(self.parse_unary()?)))
-            }
-            Tok::Hash => {
-                self.next();
-                Ok(Expr::Un(UnOp::Len, Box::new(self.parse_unary()?)))
-            }
+            Tok::Minus => { self.next(); Ok(Expr::Un(UnOp::Neg, Box::new(self.parse_unary()?))) }
+            Tok::Not => { self.next(); Ok(Expr::Un(UnOp::Not, Box::new(self.parse_unary()?))) }
+            Tok::Hash => { self.next(); Ok(Expr::Un(UnOp::Len, Box::new(self.parse_unary()?))) }
             _ => self.parse_pow(),
         }
     }
@@ -760,7 +761,7 @@ impl Parser {
 }
 
 // ============================================================================
-// 4. ÖZEL REGISTER-TABANLI VM BYTECODE DERLEYİCİSİ
+// 4. REGISTER-TABANLI VM BYTECODE DERLEYİCİSİ (UPVALUE + MULTIRET DESTEKLİ)
 // ============================================================================
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Op {
@@ -768,30 +769,33 @@ enum Op {
     Move = 1,
     GetGlobal = 2,
     SetGlobal = 3,
-    NewTable = 4,
-    GetTable = 5,
-    SetTable = 6,
-    Add = 7,
-    Sub = 8,
-    Mul = 9,
-    Div = 10,
-    Mod = 11,
-    Pow = 12,
-    Concat = 13,
-    Eq = 14,
-    Neq = 15,
-    Lt = 16,
-    Le = 17,
-    Not = 18,
-    Neg = 19,
-    Len = 20,
-    Jmp = 21,
-    JmpIfNot = 22,
-    Call = 23,
-    SelfCall = 24,
-    Closure = 25,
-    Return = 26,
-    SetList = 27,
+    GetUpval = 4,
+    SetUpval = 5,
+    NewTable = 6,
+    GetTable = 7,
+    SetTable = 8,
+    Add = 9,
+    Sub = 10,
+    Mul = 11,
+    Div = 12,
+    Mod = 13,
+    Pow = 14,
+    Concat = 15,
+    Eq = 16,
+    Neq = 17,
+    Lt = 18,
+    Le = 19,
+    Not = 20,
+    Neg = 21,
+    Len = 22,
+    Jmp = 23,
+    JmpIfNot = 24,
+    Call = 25,
+    CallMulti = 26,
+    SelfCall = 27,
+    Closure = 28,
+    Return = 29,
+    SetList = 30,
 }
 
 #[derive(Clone, Debug)]
@@ -800,6 +804,12 @@ enum Const {
     Bool(bool),
     Num(f64),
     Str(String),
+}
+
+#[derive(Clone, Debug)]
+struct UpvalDesc {
+    is_local: bool,
+    idx: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -817,19 +827,28 @@ struct Proto {
     consts: Vec<Const>,
     code: Vec<Instr>,
     protos: Vec<Proto>,
+    upvals: Vec<UpvalDesc>,
 }
 
-struct Compiler {
+enum VarLoc {
+    Local(usize),
+    Upval(usize),
+    Global,
+}
+
+struct CompilerState {
     consts: Vec<Const>,
     code: Vec<Instr>,
     protos: Vec<Proto>,
     scopes: Vec<HashMap<String, usize>>,
+    upvals: Vec<UpvalDesc>,
+    upval_names: HashMap<String, usize>,
     next_reg: usize,
     max_reg: usize,
     break_jumps: Vec<Vec<usize>>,
 }
 
-impl Compiler {
+impl CompilerState {
     fn new(params: &[String]) -> Self {
         let mut scopes = vec![HashMap::new()];
         let mut next_reg = 0;
@@ -842,6 +861,8 @@ impl Compiler {
             code: Vec::new(),
             protos: Vec::new(),
             scopes,
+            upvals: Vec::new(),
+            upval_names: HashMap::new(),
             next_reg,
             max_reg: next_reg,
             break_jumps: Vec::new(),
@@ -885,7 +906,7 @@ impl Compiler {
         idx
     }
 
-    fn lookup_local(&self, name: &str) -> Option<usize> {
+    fn lookup_local_here(&self, name: &str) -> Option<usize> {
         for scope in self.scopes.iter().rev() {
             if let Some(&r) = scope.get(name) {
                 return Some(r);
@@ -894,14 +915,77 @@ impl Compiler {
         None
     }
 
+    fn into_proto(self, num_params: usize) -> Proto {
+        Proto {
+            num_params,
+            max_regs: self.max_reg.max(num_params + 4),
+            consts: self.consts,
+            code: self.code,
+            protos: self.protos,
+            upvals: self.upvals,
+        }
+    }
+}
+
+struct CompilerStack {
+    frames: Vec<CompilerState>,
+}
+
+impl CompilerStack {
+    fn new() -> Self {
+        Self {
+            frames: vec![CompilerState::new(&[])],
+        }
+    }
+
+    fn cur(&mut self) -> &mut CompilerState {
+        self.frames.last_mut().unwrap()
+    }
+
+    fn resolve_var(&mut self, frame_idx: usize, name: &str) -> VarLoc {
+        if let Some(r) = self.frames[frame_idx].lookup_local_here(name) {
+            return VarLoc::Local(r);
+        }
+        if frame_idx == 0 {
+            return VarLoc::Global;
+        }
+        if let Some(&uv_idx) = self.frames[frame_idx].upval_names.get(name) {
+            return VarLoc::Upval(uv_idx);
+        }
+        let parent_loc = self.resolve_var(frame_idx - 1, name);
+        match parent_loc {
+            VarLoc::Local(r) => {
+                let uv_idx = self.frames[frame_idx].upvals.len();
+                self.frames[frame_idx].upvals.push(UpvalDesc { is_local: true, idx: r });
+                self.frames[frame_idx].upval_names.insert(name.to_string(), uv_idx);
+                VarLoc::Upval(uv_idx)
+            }
+            VarLoc::Upval(p_uv) => {
+                let uv_idx = self.frames[frame_idx].upvals.len();
+                self.frames[frame_idx].upvals.push(UpvalDesc { is_local: false, idx: p_uv });
+                self.frames[frame_idx].upval_names.insert(name.to_string(), uv_idx);
+                VarLoc::Upval(uv_idx)
+            }
+            VarLoc::Global => VarLoc::Global,
+        }
+    }
+
     fn compile_block(&mut self, stmts: &[Stmt]) {
-        self.scopes.push(HashMap::new());
-        let saved_reg = self.next_reg;
+        self.cur().scopes.push(HashMap::new());
+        let saved_reg = self.cur().next_reg;
         for s in stmts {
             self.compile_stmt(s);
         }
-        self.free_to(saved_reg);
-        self.scopes.pop();
+        self.cur().free_to(saved_reg);
+        self.cur().scopes.pop();
+    }
+
+    fn compile_func(&mut self, params: &[String], body: &[Stmt]) -> Proto {
+        self.frames.push(CompilerState::new(params));
+        self.compile_block(body);
+        self.cur().emit(Op::Return, 0, 0, 0);
+        let state = self.frames.pop().unwrap();
+        state.into_proto(params.len())
     }
 
     fn compile_stmt(&mut self, stmt: &Stmt) {
@@ -909,70 +993,93 @@ impl Compiler {
             Stmt::Local(names, exprs) => {
                 let mut regs = Vec::new();
                 for name in names {
-                    let r = self.alloc_reg();
-                    self.scopes.last_mut().unwrap().insert(name.clone(), r);
+                    let r = self.cur().alloc_reg();
+                    self.cur().scopes.last_mut().unwrap().insert(name.clone(), r);
                     regs.push(r);
+                }
+                if exprs.len() == 1 && names.len() > 1 {
+                    if let Expr::Call(func, args) = &exprs[0] {
+                        let base = self.cur().alloc_reg();
+                        self.compile_expr_to(func, base);
+                        for arg in args {
+                            let ar = self.cur().alloc_reg();
+                            self.compile_expr_to(arg, ar);
+                        }
+                        self.cur().emit(Op::CallMulti, base as i32, args.len() as i32, regs[0] as i32);
+                        // c parametresi kaç değer istendiğini sonraki instr veya b/c paketlemesiyle taşır;
+                        // basitlik için CallMulti sonrası kalan reg sayısı `names.len()` kadar MOVE veya
+                        // CallMulti'nin `c` değerini `regs[0]` yapıp hemen sonraki sabit uzunluk için `SetList` benzeri değil,
+                        // doğrudan `regs[0]`'dan itibaren `names.len()` register'a yazar:
+                        // `CallMulti(base, (nargs << 16) | nwant, first_dst)`!
+                        let last = self.cur().code.len() - 1;
+                        self.cur().code[last].b = ((args.len() as i32) << 16) | (names.len() as i32);
+                        self.cur().free_to(base);
+                        return;
+                    }
                 }
                 for (i, &r) in regs.iter().enumerate() {
                     if let Some(e) = exprs.get(i) {
                         self.compile_expr_to(e, r);
                     } else {
-                        let k = self.add_const(Const::Nil);
-                        self.emit(Op::LoadK, r as i32, k, 0);
+                        let k = self.cur().add_const(Const::Nil);
+                        self.cur().emit(Op::LoadK, r as i32, k, 0);
                     }
                 }
             }
             Stmt::LocalFunc(name, params, body) => {
-                let r = self.alloc_reg();
-                self.scopes.last_mut().unwrap().insert(name.clone(), r);
-                let mut sub = Compiler::new(params);
-                sub.compile_block(body);
-                sub.emit(Op::Return, 0, 0, 0);
-                let p_idx = self.protos.len() as i32;
-                self.protos.push(sub.into_proto(params.len()));
-                self.emit(Op::Closure, r as i32, p_idx, 0);
+                let r = self.cur().alloc_reg();
+                self.cur().scopes.last_mut().unwrap().insert(name.clone(), r);
+                let proto = self.compile_func(params, body);
+                let p_idx = self.cur().protos.len() as i32;
+                self.cur().protos.push(proto);
+                self.cur().emit(Op::Closure, r as i32, p_idx, 0);
             }
             Stmt::FuncDecl(name, params, body) => {
-                let tmp = self.alloc_reg();
-                let mut sub = Compiler::new(params);
-                sub.compile_block(body);
-                sub.emit(Op::Return, 0, 0, 0);
-                let p_idx = self.protos.len() as i32;
-                self.protos.push(sub.into_proto(params.len()));
-                self.emit(Op::Closure, tmp as i32, p_idx, 0);
-                let k = self.add_const(Const::Str(name.clone()));
-                self.emit(Op::SetGlobal, tmp as i32, k, 0);
-                self.free_to(tmp);
+                let tmp = self.cur().alloc_reg();
+                let proto = self.compile_func(params, body);
+                let p_idx = self.cur().protos.len() as i32;
+                self.cur().protos.push(proto);
+                self.cur().emit(Op::Closure, tmp as i32, p_idx, 0);
+                let k = self.cur().add_const(Const::Str(name.clone()));
+                self.cur().emit(Op::SetGlobal, tmp as i32, k, 0);
+                self.cur().free_to(tmp);
             }
             Stmt::Assign(lv, rhs) => {
-                let tmp = self.alloc_reg();
+                let tmp = self.cur().alloc_reg();
                 self.compile_expr_to(rhs, tmp);
                 match lv {
                     LValue::Var(name) => {
-                        if let Some(r) = self.lookup_local(name) {
-                            self.emit(Op::Move, r as i32, tmp as i32, 0);
-                        } else {
-                            let k = self.add_const(Const::Str(name.clone()));
-                            self.emit(Op::SetGlobal, tmp as i32, k, 0);
+                        let f_idx = self.frames.len() - 1;
+                        match self.resolve_var(f_idx, name) {
+                            VarLoc::Local(r) => {
+                                self.cur().emit(Op::Move, r as i32, tmp as i32, 0);
+                            }
+                            VarLoc::Upval(uv) => {
+                                self.cur().emit(Op::SetUpval, tmp as i32, uv as i32, 0);
+                            }
+                            VarLoc::Global => {
+                                let k = self.cur().add_const(Const::Str(name.clone()));
+                                self.cur().emit(Op::SetGlobal, tmp as i32, k, 0);
+                            }
                         }
                     }
                     LValue::Field(tbl, field) => {
-                        let tr = self.alloc_reg();
+                        let tr = self.cur().alloc_reg();
                         self.compile_expr_to(tbl, tr);
-                        let kr = self.alloc_reg();
-                        let kc = self.add_const(Const::Str(field.clone()));
-                        self.emit(Op::LoadK, kr as i32, kc, 0);
-                        self.emit(Op::SetTable, tr as i32, kr as i32, tmp as i32);
+                        let kr = self.cur().alloc_reg();
+                        let kc = self.cur().add_const(Const::Str(field.clone()));
+                        self.cur().emit(Op::LoadK, kr as i32, kc, 0);
+                        self.cur().emit(Op::SetTable, tr as i32, kr as i32, tmp as i32);
                     }
                     LValue::Index(tbl, key) => {
-                        let tr = self.alloc_reg();
+                        let tr = self.cur().alloc_reg();
                         self.compile_expr_to(tbl, tr);
-                        let kr = self.alloc_reg();
+                        let kr = self.cur().alloc_reg();
                         self.compile_expr_to(key, kr);
-                        self.emit(Op::SetTable, tr as i32, kr as i32, tmp as i32);
+                        self.cur().emit(Op::SetTable, tr as i32, kr as i32, tmp as i32);
                     }
                 }
-                self.free_to(tmp);
+                self.cur().free_to(tmp);
             }
             Stmt::CompoundAssign(lv, op, rhs) => {
                 let read_expr = match lv {
@@ -984,120 +1091,187 @@ impl Compiler {
                 self.compile_stmt(&Stmt::Assign(lv.clone(), combined));
             }
             Stmt::ExprStmt(e) => {
-                let tmp = self.alloc_reg();
+                let tmp = self.cur().alloc_reg();
                 self.compile_expr_to(e, tmp);
-                self.free_to(tmp);
+                self.cur().free_to(tmp);
             }
             Stmt::If(branches, else_body) => {
                 let mut end_jumps = Vec::new();
                 for (cond, body) in branches {
-                    let cr = self.alloc_reg();
+                    let cr = self.cur().alloc_reg();
                     self.compile_expr_to(cond, cr);
-                    let j_false = self.emit(Op::JmpIfNot, cr as i32, 0, 0);
-                    self.free_to(cr);
+                    let j_false = self.cur().emit(Op::JmpIfNot, cr as i32, 0, 0);
+                    self.cur().free_to(cr);
                     self.compile_block(body);
-                    let j_end = self.emit(Op::Jmp, 0, 0, 0);
+                    let j_end = self.cur().emit(Op::Jmp, 0, 0, 0);
                     end_jumps.push(j_end);
-                    let target = self.code.len() as i32;
-                    self.code[j_false].b = target - (j_false as i32) - 1;
+                    let target = self.cur().code.len() as i32;
+                    self.cur().code[j_false].b = target - (j_false as i32) - 1;
                 }
                 if let Some(eb) = else_body {
                     self.compile_block(eb);
                 }
-                let end_pc = self.code.len() as i32;
+                let end_pc = self.cur().code.len() as i32;
                 for j in end_jumps {
-                    self.code[j].a = end_pc - (j as i32) - 1;
+                    self.cur().code[j].a = end_pc - (j as i32) - 1;
                 }
             }
             Stmt::While(cond, body) => {
-                let loop_start = self.code.len();
-                self.break_jumps.push(Vec::new());
-                let cr = self.alloc_reg();
+                let loop_start = self.cur().code.len();
+                self.cur().break_jumps.push(Vec::new());
+                let cr = self.cur().alloc_reg();
                 self.compile_expr_to(cond, cr);
-                let j_exit = self.emit(Op::JmpIfNot, cr as i32, 0, 0);
-                self.free_to(cr);
+                let j_exit = self.cur().emit(Op::JmpIfNot, cr as i32, 0, 0);
+                self.cur().free_to(cr);
                 self.compile_block(body);
-                let back_jmp = self.emit(Op::Jmp, 0, 0, 0);
-                self.code[back_jmp].a = (loop_start as i32) - (back_jmp as i32) - 1;
-                let end_pc = self.code.len() as i32;
-                self.code[j_exit].b = end_pc - (j_exit as i32) - 1;
-                if let Some(breaks) = self.break_jumps.pop() {
+                let back_jmp = self.cur().emit(Op::Jmp, 0, 0, 0);
+                self.cur().code[back_jmp].a = (loop_start as i32) - (back_jmp as i32) - 1;
+                let end_pc = self.cur().code.len() as i32;
+                self.cur().code[j_exit].b = end_pc - (j_exit as i32) - 1;
+                if let Some(breaks) = self.cur().break_jumps.pop() {
                     for bj in breaks {
-                        self.code[bj].a = end_pc - (bj as i32) - 1;
+                        self.cur().code[bj].a = end_pc - (bj as i32) - 1;
                     }
                 }
             }
             Stmt::Repeat(body, cond) => {
-                let loop_start = self.code.len();
-                self.break_jumps.push(Vec::new());
+                let loop_start = self.cur().code.len();
+                self.cur().break_jumps.push(Vec::new());
                 self.compile_block(body);
-                let cr = self.alloc_reg();
+                let cr = self.cur().alloc_reg();
                 self.compile_expr_to(cond, cr);
-                let j_back = self.emit(Op::JmpIfNot, cr as i32, 0, 0);
-                self.code[j_back].b = (loop_start as i32) - (j_back as i32) - 1;
-                self.free_to(cr);
-                let end_pc = self.code.len() as i32;
-                if let Some(breaks) = self.break_jumps.pop() {
+                let j_back = self.cur().emit(Op::JmpIfNot, cr as i32, 0, 0);
+                self.cur().code[j_back].b = (loop_start as i32) - (j_back as i32) - 1;
+                self.cur().free_to(cr);
+                let end_pc = self.cur().code.len() as i32;
+                if let Some(breaks) = self.cur().break_jumps.pop() {
                     for bj in breaks {
-                        self.code[bj].a = end_pc - (bj as i32) - 1;
+                        self.cur().code[bj].a = end_pc - (bj as i32) - 1;
                     }
                 }
             }
             Stmt::ForNum(var, start, end, step, body) => {
-                let saved = self.next_reg;
-                let r_idx = self.alloc_reg();
-                let r_lim = self.alloc_reg();
-                let r_step = self.alloc_reg();
+                let saved = self.cur().next_reg;
+                let r_idx = self.cur().alloc_reg();
+                let r_lim = self.cur().alloc_reg();
+                let r_step = self.cur().alloc_reg();
                 self.compile_expr_to(start, r_idx);
                 self.compile_expr_to(end, r_lim);
                 if let Some(st) = step {
                     self.compile_expr_to(st, r_step);
                 } else {
-                    let k1 = self.add_const(Const::Num(1.0));
-                    self.emit(Op::LoadK, r_step as i32, k1, 0);
+                    let k1 = self.cur().add_const(Const::Num(1.0));
+                    self.cur().emit(Op::LoadK, r_step as i32, k1, 0);
                 }
 
-                self.scopes.push(HashMap::new());
-                self.scopes.last_mut().unwrap().insert(var.clone(), r_idx);
-                self.break_jumps.push(Vec::new());
+                self.cur().scopes.push(HashMap::new());
+                self.cur().scopes.last_mut().unwrap().insert(var.clone(), r_idx);
+                self.cur().break_jumps.push(Vec::new());
 
-                let loop_start = self.code.len();
-                let r_cond = self.alloc_reg();
-                self.emit(Op::Le, r_cond as i32, r_idx as i32, r_lim as i32);
-                let j_exit = self.emit(Op::JmpIfNot, r_cond as i32, 0, 0);
-                self.free_to(r_cond);
+                let loop_start = self.cur().code.len();
+                let r_cond = self.cur().alloc_reg();
+                self.cur().emit(Op::Le, r_cond as i32, r_idx as i32, r_lim as i32);
+                let j_exit = self.cur().emit(Op::JmpIfNot, r_cond as i32, 0, 0);
+                self.cur().free_to(r_cond);
 
                 self.compile_block(body);
-                self.emit(Op::Add, r_idx as i32, r_idx as i32, r_step as i32);
-                let j_back = self.emit(Op::Jmp, 0, 0, 0);
-                self.code[j_back].a = (loop_start as i32) - (j_back as i32) - 1;
+                self.cur().emit(Op::Add, r_idx as i32, r_idx as i32, r_step as i32);
+                let j_back = self.cur().emit(Op::Jmp, 0, 0, 0);
+                self.cur().code[j_back].a = (loop_start as i32) - (j_back as i32) - 1;
 
-                let end_pc = self.code.len() as i32;
-                self.code[j_exit].b = end_pc - (j_exit as i32) - 1;
-                if let Some(breaks) = self.break_jumps.pop() {
+                let end_pc = self.cur().code.len() as i32;
+                self.cur().code[j_exit].b = end_pc - (j_exit as i32) - 1;
+                if let Some(breaks) = self.cur().break_jumps.pop() {
                     for bj in breaks {
-                        self.code[bj].a = end_pc - (bj as i32) - 1;
+                        self.cur().code[bj].a = end_pc - (bj as i32) - 1;
                     }
                 }
-                self.scopes.pop();
-                self.free_to(saved);
+                self.cur().scopes.pop();
+                self.cur().free_to(saved);
+            }
+            Stmt::ForIn(vars, iters, body) => {
+                let saved = self.cur().next_reg;
+                let r_f = self.cur().alloc_reg();
+                let r_s = self.cur().alloc_reg();
+                let r_var = self.cur().alloc_reg();
+                if iters.len() == 1 {
+                    if let Expr::Call(func, args) = &iters[0] {
+                        let base = self.cur().alloc_reg();
+                        self.compile_expr_to(func, base);
+                        for arg in args {
+                            let ar = self.cur().alloc_reg();
+                            self.compile_expr_to(arg, ar);
+                        }
+                        self.cur().emit(Op::CallMulti, base as i32, ((args.len() as i32) << 16) | 3, r_f as i32);
+                        self.cur().free_to(base);
+                    } else {
+                        self.compile_expr_to(&iters[0], r_f);
+                    }
+                } else {
+                    self.compile_expr_to(&iters[0], r_f);
+                    if let Some(e1) = iters.get(1) { self.compile_expr_to(e1, r_s); }
+                    if let Some(e2) = iters.get(2) { self.compile_expr_to(e2, r_var); }
+                }
+
+                self.cur().scopes.push(HashMap::new());
+                let mut v_regs = Vec::new();
+                for v in vars {
+                    let vr = self.cur().alloc_reg();
+                    self.cur().scopes.last_mut().unwrap().insert(v.clone(), vr);
+                    v_regs.push(vr);
+                }
+                self.cur().break_jumps.push(Vec::new());
+
+                let loop_start = self.cur().code.len();
+                let call_base = self.cur().alloc_reg();
+                self.cur().emit(Op::Move, call_base as i32, r_f as i32, 0);
+                let a1 = self.cur().alloc_reg();
+                self.cur().emit(Op::Move, a1 as i32, r_s as i32, 0);
+                let a2 = self.cur().alloc_reg();
+                self.cur().emit(Op::Move, a2 as i32, r_var as i32, 0);
+                self.cur().emit(Op::CallMulti, call_base as i32, (2 << 16) | (vars.len() as i32), v_regs[0] as i32);
+                self.cur().free_to(call_base);
+
+                let r_nil = self.cur().alloc_reg();
+                let knil = self.cur().add_const(Const::Nil);
+                self.cur().emit(Op::LoadK, r_nil as i32, knil, 0);
+                let r_cond = self.cur().alloc_reg();
+                self.cur().emit(Op::Neq, r_cond as i32, v_regs[0] as i32, r_nil as i32);
+                let j_exit = self.cur().emit(Op::JmpIfNot, r_cond as i32, 0, 0);
+                self.cur().free_to(r_nil);
+
+                self.cur().emit(Op::Move, r_var as i32, v_regs[0] as i32, 0);
+                self.compile_block(body);
+
+                let j_back = self.cur().emit(Op::Jmp, 0, 0, 0);
+                self.cur().code[j_back].a = (loop_start as i32) - (j_back as i32) - 1;
+
+                let end_pc = self.cur().code.len() as i32;
+                self.cur().code[j_exit].b = end_pc - (j_exit as i32) - 1;
+                if let Some(breaks) = self.cur().break_jumps.pop() {
+                    for bj in breaks {
+                        self.cur().code[bj].a = end_pc - (bj as i32) - 1;
+                    }
+                }
+                self.cur().scopes.pop();
+                self.cur().free_to(saved);
             }
             Stmt::Return(exprs) => {
                 if exprs.is_empty() {
-                    self.emit(Op::Return, 0, 0, 0);
+                    self.cur().emit(Op::Return, 0, 0, 0);
                 } else {
-                    let base = self.next_reg;
+                    let base = self.cur().next_reg;
                     for e in exprs {
-                        let r = self.alloc_reg();
+                        let r = self.cur().alloc_reg();
                         self.compile_expr_to(e, r);
                     }
-                    self.emit(Op::Return, base as i32, exprs.len() as i32, 0);
-                    self.free_to(base);
+                    self.cur().emit(Op::Return, base as i32, exprs.len() as i32, 0);
+                    self.cur().free_to(base);
                 }
             }
             Stmt::Break => {
-                let j = self.emit(Op::Jmp, 0, 0, 0);
-                if let Some(top) = self.break_jumps.last_mut() {
+                let j = self.cur().emit(Op::Jmp, 0, 0, 0);
+                if let Some(top) = self.cur().break_jumps.last_mut() {
                     top.push(j);
                 }
             }
@@ -1105,71 +1279,78 @@ impl Compiler {
     }
 
     fn compile_expr_to(&mut self, expr: &Expr, dst: usize) {
-        let saved = self.next_reg;
+        let saved = self.cur().next_reg;
         match expr {
             Expr::Nil => {
-                let k = self.add_const(Const::Nil);
-                self.emit(Op::LoadK, dst as i32, k, 0);
+                let k = self.cur().add_const(Const::Nil);
+                self.cur().emit(Op::LoadK, dst as i32, k, 0);
             }
             Expr::Bool(b) => {
-                let k = self.add_const(Const::Bool(*b));
-                self.emit(Op::LoadK, dst as i32, k, 0);
+                let k = self.cur().add_const(Const::Bool(*b));
+                self.cur().emit(Op::LoadK, dst as i32, k, 0);
             }
             Expr::Num(n) => {
-                let k = self.add_const(Const::Num(*n));
-                self.emit(Op::LoadK, dst as i32, k, 0);
+                let k = self.cur().add_const(Const::Num(*n));
+                self.cur().emit(Op::LoadK, dst as i32, k, 0);
             }
             Expr::Str(s) => {
-                let k = self.add_const(Const::Str(s.clone()));
-                self.emit(Op::LoadK, dst as i32, k, 0);
+                let k = self.cur().add_const(Const::Str(s.clone()));
+                self.cur().emit(Op::LoadK, dst as i32, k, 0);
             }
             Expr::Var(name) => {
-                if let Some(r) = self.lookup_local(name) {
-                    if r != dst {
-                        self.emit(Op::Move, dst as i32, r as i32, 0);
+                let f_idx = self.frames.len() - 1;
+                match self.resolve_var(f_idx, name) {
+                    VarLoc::Local(r) => {
+                        if r != dst {
+                            self.cur().emit(Op::Move, dst as i32, r as i32, 0);
+                        }
                     }
-                } else {
-                    let k = self.add_const(Const::Str(name.clone()));
-                    self.emit(Op::GetGlobal, dst as i32, k, 0);
+                    VarLoc::Upval(uv) => {
+                        self.cur().emit(Op::GetUpval, dst as i32, uv as i32, 0);
+                    }
+                    VarLoc::Global => {
+                        let k = self.cur().add_const(Const::Str(name.clone()));
+                        self.cur().emit(Op::GetGlobal, dst as i32, k, 0);
+                    }
                 }
             }
             Expr::Un(op, inner) => {
-                let r = self.alloc_reg();
+                let r = self.cur().alloc_reg();
                 self.compile_expr_to(inner, r);
                 let opc = match op {
                     UnOp::Neg => Op::Neg,
                     UnOp::Not => Op::Not,
                     UnOp::Len => Op::Len,
                 };
-                self.emit(opc, dst as i32, r as i32, 0);
+                self.cur().emit(opc, dst as i32, r as i32, 0);
             }
             Expr::Bin(lhs, op, rhs) => {
                 match op {
                     BinOp::And => {
                         self.compile_expr_to(lhs, dst);
-                        let j = self.emit(Op::JmpIfNot, dst as i32, 0, 0);
+                        let j = self.cur().emit(Op::JmpIfNot, dst as i32, 0, 0);
                         self.compile_expr_to(rhs, dst);
-                        let end_pc = self.code.len() as i32;
-                        self.code[j].b = end_pc - (j as i32) - 1;
+                        let end_pc = self.cur().code.len() as i32;
+                        self.cur().code[j].b = end_pc - (j as i32) - 1;
                     }
                     BinOp::Or => {
                         self.compile_expr_to(lhs, dst);
-                        let j_skip = self.emit(Op::JmpIfNot, dst as i32, 0, 0);
-                        let j_end = self.emit(Op::Jmp, 0, 0, 0);
-                        let next_pc = self.code.len() as i32;
-                        self.code[j_skip].b = next_pc - (j_skip as i32) - 1;
+                        let j_skip = self.cur().emit(Op::JmpIfNot, dst as i32, 0, 0);
+                        let j_end = self.cur().emit(Op::Jmp, 0, 0, 0);
+                        let next_pc = self.cur().code.len() as i32;
+                        self.cur().code[j_skip].b = next_pc - (j_skip as i32) - 1;
                         self.compile_expr_to(rhs, dst);
-                        let end_pc = self.code.len() as i32;
-                        self.code[j_end].a = end_pc - (j_end as i32) - 1;
+                        let end_pc = self.cur().code.len() as i32;
+                        self.cur().code[j_end].a = end_pc - (j_end as i32) - 1;
                     }
                     _ => {
-                        let rl = self.alloc_reg();
-                        let rr = self.alloc_reg();
+                        let rl = self.cur().alloc_reg();
+                        let rr = self.cur().alloc_reg();
                         self.compile_expr_to(lhs, rl);
                         self.compile_expr_to(rhs, rr);
                         match op {
-                            BinOp::Gt => { self.emit(Op::Lt, dst as i32, rr as i32, rl as i32); }
-                            BinOp::Ge => { self.emit(Op::Le, dst as i32, rr as i32, rl as i32); }
+                            BinOp::Gt => { self.cur().emit(Op::Lt, dst as i32, rr as i32, rl as i32); }
+                            BinOp::Ge => { self.cur().emit(Op::Le, dst as i32, rr as i32, rl as i32); }
                             _ => {
                                 let opc = match op {
                                     BinOp::Add => Op::Add,
@@ -1185,90 +1366,78 @@ impl Compiler {
                                     BinOp::Le => Op::Le,
                                     _ => unreachable!(),
                                 };
-                                self.emit(opc, dst as i32, rl as i32, rr as i32);
+                                self.cur().emit(opc, dst as i32, rl as i32, rr as i32);
                             }
                         }
                     }
                 }
             }
             Expr::Field(tbl, field) => {
-                let tr = self.alloc_reg();
+                let tr = self.cur().alloc_reg();
                 self.compile_expr_to(tbl, tr);
-                let kr = self.alloc_reg();
-                let kc = self.add_const(Const::Str(field.clone()));
-                self.emit(Op::LoadK, kr as i32, kc, 0);
-                self.emit(Op::GetTable, dst as i32, tr as i32, kr as i32);
+                let kr = self.cur().alloc_reg();
+                let kc = self.cur().add_const(Const::Str(field.clone()));
+                self.cur().emit(Op::LoadK, kr as i32, kc, 0);
+                self.cur().emit(Op::GetTable, dst as i32, tr as i32, kr as i32);
             }
             Expr::Index(tbl, key) => {
-                let tr = self.alloc_reg();
+                let tr = self.cur().alloc_reg();
                 self.compile_expr_to(tbl, tr);
-                let kr = self.alloc_reg();
+                let kr = self.cur().alloc_reg();
                 self.compile_expr_to(key, kr);
-                self.emit(Op::GetTable, dst as i32, tr as i32, kr as i32);
+                self.cur().emit(Op::GetTable, dst as i32, tr as i32, kr as i32);
             }
             Expr::Call(func, args) => {
-                let base = self.alloc_reg();
+                let base = self.cur().alloc_reg();
                 self.compile_expr_to(func, base);
                 for arg in args {
-                    let ar = self.alloc_reg();
+                    let ar = self.cur().alloc_reg();
                     self.compile_expr_to(arg, ar);
                 }
-                self.emit(Op::Call, base as i32, args.len() as i32, dst as i32);
+                self.cur().emit(Op::Call, base as i32, args.len() as i32, dst as i32);
             }
             Expr::MethodCall(obj, method, args) => {
-                let base = self.alloc_reg();
+                let base = self.cur().alloc_reg();
                 self.compile_expr_to(obj, base);
-                let _self_slot = self.alloc_reg();
+                let _self_slot = self.cur().alloc_reg();
                 for arg in args {
-                    let ar = self.alloc_reg();
+                    let ar = self.cur().alloc_reg();
                     self.compile_expr_to(arg, ar);
                 }
-                let mk = self.add_const(Const::Str(method.clone()));
-                self.emit(Op::SelfCall, base as i32, mk, args.len() as i32);
-                self.emit(Op::Move, dst as i32, base as i32, 0);
+                let mk = self.cur().add_const(Const::Str(method.clone()));
+                self.cur().emit(Op::SelfCall, base as i32, mk, args.len() as i32);
+                self.cur().emit(Op::Move, dst as i32, base as i32, 0);
             }
             Expr::Table(entries) => {
-                self.emit(Op::NewTable, dst as i32, 0, 0);
+                self.cur().emit(Op::NewTable, dst as i32, 0, 0);
                 let mut array_idx = 1i32;
                 for (k_opt, v) in entries {
-                    let vr = self.alloc_reg();
+                    let vr = self.cur().alloc_reg();
                     self.compile_expr_to(v, vr);
                     if let Some(k) = k_opt {
-                        let kr = self.alloc_reg();
+                        let kr = self.cur().alloc_reg();
                         self.compile_expr_to(k, kr);
-                        self.emit(Op::SetTable, dst as i32, kr as i32, vr as i32);
+                        self.cur().emit(Op::SetTable, dst as i32, kr as i32, vr as i32);
                     } else {
-                        self.emit(Op::SetList, dst as i32, array_idx, vr as i32);
+                        self.cur().emit(Op::SetList, dst as i32, array_idx, vr as i32);
                         array_idx += 1;
                     }
-                    self.free_to(vr);
+                    self.cur().free_to(vr);
                 }
             }
             Expr::Func(params, body) => {
-                let mut sub = Compiler::new(params);
-                sub.compile_block(body);
-                sub.emit(Op::Return, 0, 0, 0);
-                let p_idx = self.protos.len() as i32;
-                self.protos.push(sub.into_proto(params.len()));
-                self.emit(Op::Closure, dst as i32, p_idx, 0);
+                let proto = self.compile_func(params, body);
+                let p_idx = self.cur().protos.len() as i32;
+                self.cur().protos.push(proto);
+                self.cur().emit(Op::Closure, dst as i32, p_idx, 0);
             }
         }
-        self.free_to(saved);
-    }
-
-    fn into_proto(self, num_params: usize) -> Proto {
-        Proto {
-            num_params,
-            max_regs: self.max_reg.max(num_params + 4),
-            consts: self.consts,
-            code: self.code,
-            protos: self.protos,
-        }
+        self.cur().free_to(saved);
     }
 }
 
 // ============================================================================
-// 5. GOD-LEVEL OBFUSCATOR & GÖMÜLÜ LUAU VM ÜRETİCİ
+// 5. GOD-LEVEL OBFUSCATOR & ŞİFRELİ LUAU VM ÜRETİCİ
 // ============================================================================
 pub struct ObfOptions {
     pub seed: u64,
@@ -1297,16 +1466,13 @@ fn count_proto_stats(p: &Proto) -> (usize, usize, usize) {
     (ops, consts, protos)
 }
 
-fn encrypt_bytes(bytes: &[u8], key: u8, rng_seed: u32) -> String {
-    let mut out = String::new();
+fn encrypt_bytes_hex(bytes: &[u8], key: u8, rng_seed: u32) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
     let mut k = key;
     for (idx, &b) in bytes.iter().enumerate() {
         let mask = k.wrapping_add(((idx as u32).wrapping_mul(rng_seed | 1) & 0xFF) as u8);
         let enc = b ^ mask;
-        if idx > 0 {
-            out.push(',');
-        }
-        out.push_str(&enc.to_string());
+        out.push_str(&format!("{:02x}", enc));
         k = k.wrapping_mul(73).wrapping_add(41);
     }
     out
@@ -1314,7 +1480,7 @@ fn encrypt_bytes(bytes: &[u8], key: u8, rng_seed: u32) -> String {
 
 fn serialize_proto(
     p: &Proto,
-    op_map: &[u8; 28],
+    op_map: &[u8; 31],
     str_key: u8,
     str_seed: u32,
     ins_key: i32,
@@ -1324,23 +1490,29 @@ fn serialize_proto(
     out.push('{');
     out.push_str(&format!("{},{},{{", p.num_params, p.max_regs));
 
-    // Constants
+    // Sabit havuzu (hem string hem sayısal sabitler şifreli hex olarak gizlenir!)
     for (i, c) in p.consts.iter().enumerate() {
         if i > 0 { out.push(','); }
         match c {
             Const::Nil => out.push_str("{0}"),
             Const::Bool(b) => out.push_str(if *b { "{1,true}" } else { "{1,false}" }),
             Const::Num(n) => {
-                if n.fract() == 0.0 && n.abs() < 1e12 {
-                    out.push_str(&format!("{{2,{}}}", *n as i64));
+                if encrypt_consts {
+                    let s = if n.fract() == 0.0 && n.abs() < 1e12 {
+                        format!("{}", *n as i64)
+                    } else {
+                        format!("{}", n)
+                    };
+                    let hex = encrypt_bytes_hex(s.as_bytes(), str_key, str_seed);
+                    out.push_str(&format!("{{5,\"{}\"}}", hex));
                 } else {
                     out.push_str(&format!("{{2,{}}}", n));
                 }
             }
             Const::Str(s) => {
                 if encrypt_consts {
-                    let enc = encrypt_bytes(s.as_bytes(), str_key, str_seed);
-                    out.push_str(&format!("{{3,{{{}}}}}", enc));
+                    let hex = encrypt_bytes_hex(s.as_bytes(), str_key, str_seed);
+                    out.push_str(&format!("{{3,\"{}\"}}", hex));
                 } else {
                     let escaped = s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
                     out.push_str(&format!("{{4,\"{}\"}}", escaped));
@@ -1350,25 +1522,26 @@ fn serialize_proto(
     }
     out.push_str("},{");
 
-    // Instructions (per-PC XOR masked)
+    // Komutlar (PC tabanlı XOR maskesiyle)
     for (pc, ins) in p.code.iter().enumerate() {
         if pc > 0 { out.push(','); }
         let mapped_op = op_map[ins.op as usize] as i32;
         let mask = (ins_key.wrapping_add(pc as i32 * 13)) & 0xFF;
-        out.push_str(&format!(
-            "{{{},{},{},{}}}",
-            mapped_op ^ mask,
-            ins.a,
-            ins.b,
-            ins.c
-        ));
+        out.push_str(&format!("{{{},{},{},{}}}", mapped_op ^ mask, ins.a, ins.b, ins.c));
     }
     out.push_str("},{");
 
-    // Nested Protos
+    // İç içe protolar
     for (i, sub) in p.protos.iter().enumerate() {
         if i > 0 { out.push(','); }
         out.push_str(&serialize_proto(sub, op_map, str_key, str_seed, ins_key, encrypt_consts));
+    }
+    out.push_str("},{");
+
+    // Upvalue tanımları
+    for (i, uv) in p.upvals.iter().enumerate() {
+        if i > 0 { out.push(','); }
+        out.push_str(&format!("{{{},{}}}", if uv.is_local { 1 } else { 0 }, uv.idx));
     }
     out.push_str("}}");
     out
@@ -1379,22 +1552,23 @@ pub fn obfuscate_luau(src: &str, opts: ObfOptions) -> Result<(String, ObfStats),
     let mut parser = Parser::new(toks);
     let ast = parser.parse_block(&[Tok::Eof])?;
 
-    let mut comp = Compiler::new(&[]);
+    let mut comp = CompilerStack::new();
     comp.compile_block(&ast);
-    comp.emit(Op::Return, 0, 0, 0);
-    let main_proto = comp.into_proto(0);
+    comp.cur().emit(Op::Return, 0, 0, 0);
+    let main_proto = comp.frames.pop().unwrap().into_proto(0);
 
     let (opcode_count, const_count, proto_count) = count_proto_stats(&main_proto);
 
     let mut rng = Rng::new(opts.seed);
 
-    // Rastgele 28 benzersiz opcode ID (0..255 arasından)
+    // 31 gerçek opcode + 4 junk opcode için 35 benzersiz ID
     let mut pool: Vec<u8> = (10..=245).collect();
     rng.shuffle(&mut pool);
-    let mut op_map = [0u8; 28];
-    for i in 0..28 {
+    let mut op_map = [0u8; 31];
+    for i in 0..31 {
         op_map[i] = pool[i];
     }
+    let junk_ops = [pool[31], pool[32], pool[33], pool[34]];
 
     let str_key = rng.next_u8() | 1;
     let str_seed = rng.next_u32();
@@ -1404,6 +1578,7 @@ pub fn obfuscate_luau(src: &str, opts: ObfOptions) -> Result<(String, ObfStats),
     let v_vm = rng.gen_ident(8);
     let v_proto = rng.gen_ident(7);
     let v_env = rng.gen_ident(6);
+    let v_upv = rng.gen_ident(6);
     let v_regs = rng.gen_ident(7);
     let v_pc = rng.gen_ident(6);
     let v_ins = rng.gen_ident(7);
@@ -1428,13 +1603,13 @@ pub fn obfuscate_luau(src: &str, opts: ObfOptions) -> Result<(String, ObfStats),
     );
 
     let mut luau = String::new();
-    luau.push_str("--[[ Luau VM Obfuscator | Saf Rust Motoru Tarafindan Uretildi ]]\n");
+    luau.push_str("--[[ God-Level Luau VM Obfuscator | Saf Rust Motoru ]]\n");
     luau.push_str("return (function(...)\n");
 
     if opts.anti_tamper {
         let guard_val = (rng.next_u32() % 9000 + 1000) as i32;
         luau.push_str(&format!(
-            "if not string or not string.char or ({g} * {g} + 1) % 2 == 9 then return end\n",
+            "if not string or not string.char or not table.concat or ({g} * {g} + 1) % 2 == 9 then return end\n",
             g = guard_val
         ));
     }
@@ -1445,25 +1620,26 @@ pub fn obfuscate_luau(src: &str, opts: ObfOptions) -> Result<(String, ObfStats),
     ));
     luau.push_str(&format!("local {unp}=table.unpack or unpack\n", unp = v_unpack));
 
-    // Sabit çözücü
+    // Hex + Rolling-XOR Sabit Çözücü (hem String hem Sayı çözer)
     luau.push_str(&format!(
-        "local function {dec}(t) local k,s={k},{s} local out={{}} for i=1,#t do local m=(k+((i-1)*({s}|1))%256)%256 out[i]=string.char({bxor}(t[i],m)) k=(k*73+41)%256 end return table.concat(out) end\n",
-        dec = v_dec,
-        k = str_key,
-        s = str_seed,
-        bxor = v_bxor
+        "local function {dec}(h) local k,s={k},{s} local out={{}} local n=1 for i=1,#h,2 do local byte=tonumber(string.sub(h,i,i+1),16) local m=(k+((n-1)*({s}|1))%256)%256 out[n]=string.char({bxor}(byte,m)) k=(k*73+41)%256 n=n+1 end return table.concat(out) end\n",
+        dec = v_dec, k = str_key, s = str_seed, bxor = v_bxor
     ));
+
+    // Sahte sabit havuzu (Decoy Constants - statik analizcileri şaşırtmak için)
+    let decoy_hex = encrypt_bytes_hex(b"AuthToken_0x99F1_Verified", str_key, str_seed);
+    luau.push_str(&format!("local _decoy_pool={{\"{}\"}}\n", decoy_hex));
 
     luau.push_str(&format!("local {blob}={ser}\n", blob = v_blob, ser = serialized));
 
-    // VM fonksiyonu
+    // VM Yorumlayıcı (Upvalue + Multi-Return + Control-Flow Obfuscation)
     luau.push_str(&format!(
-        "local function {vm}({pr},{ev},...)\n\
+        "local function {vm}({pr},{ev},{uv},...)\n\
 local {rg}={{}}\n\
 local _args={{...}}\n\
 for i=1,{pr}[1] do {rg}[i-1]=_args[i] end\n\
 local {cs}={{}}\n\
-for i=1,#{pr}[3] do local e={pr}[3][i] if e[1]==0 then {cs}[i-1]=nil elseif e[1]==1 then {cs}[i-1]=e[2] elseif e[1]==2 then {cs}[i-1]=e[2] elseif e[1]==3 then {cs}[i-1]={dec}(e[2]) else {cs}[i-1]=e[2] end end\n\
+for i=1,#{pr}[3] do local e={pr}[3][i] if e[1]==0 then {cs}[i-1]=nil elseif e[1]==1 then {cs}[i-1]=e[2] elseif e[1]==2 then {cs}[i-1]=e[2] elseif e[1]==3 then {cs}[i-1]={dec}(e[2]) elseif e[1]==5 then {cs}[i-1]=tonumber({dec}(e[2])) else {cs}[i-1]=e[2] end end\n\
 local {cd}={pr}[4]\n\
 local {pc}=1\n\
 while {pc}<=#{cd} do\n\
@@ -1471,17 +1647,18 @@ local {ins}={cd}[{pc}]\n\
 local {op}={bxor}({ins}[1],({ik}+({pc}-1)*13)%256)\n\
 local {a},{b},{c}={ins}[2],{ins}[3],{ins}[4]\n\
 {pc}={pc}+1\n",
-        vm = v_vm, pr = v_proto, ev = v_env, rg = v_regs, cs = v_consts,
+        vm = v_vm, pr = v_proto, ev = v_env, uv = v_upv, rg = v_regs, cs = v_consts,
         dec = v_dec, cd = v_code, pc = v_pc, ins = v_ins, op = v_op,
         bxor = v_bxor, ik = ins_key, a = v_a, b = v_b, c = v_c
     ));
 
-    // Opcode handler'ları (karıştırılmış sırayla + opsiyonel opaque predicate)
     let mut handlers: Vec<(u8, String)> = vec![
         (op_map[Op::LoadK as usize], format!("{rg}[{a}]={cs}[{b}]", rg=v_regs, a=v_a, cs=v_consts, b=v_b)),
         (op_map[Op::Move as usize], format!("{rg}[{a}]={rg}[{b}]", rg=v_regs, a=v_a, b=v_b)),
         (op_map[Op::GetGlobal as usize], format!("{rg}[{a}]={ev}[{cs}[{b}]]", rg=v_regs, a=v_a, ev=v_env, cs=v_consts, b=v_b)),
         (op_map[Op::SetGlobal as usize], format!("{ev}[{cs}[{b}]]={rg}[{a}]", ev=v_env, cs=v_consts, b=v_b, rg=v_regs, a=v_a)),
+        (op_map[Op::GetUpval as usize], format!("{rg}[{a}]={uv}[{b}+1][1][{uv}[{b}+1][2]]", rg=v_regs, a=v_a, uv=v_upv, b=v_b)),
+        (op_map[Op::SetUpval as usize], format!("{uv}[{b}+1][1][{uv}[{b}+1][2]]={rg}[{a}]", uv=v_upv, b=v_b, rg=v_regs, a=v_a)),
         (op_map[Op::NewTable as usize], format!("{rg}[{a}]={{}}", rg=v_regs, a=v_a)),
         (op_map[Op::GetTable as usize], format!("{rg}[{a}]={rg}[{b}][{rg}[{c}]]", rg=v_regs, a=v_a, b=v_b, c=v_c)),
         (op_map[Op::SetTable as usize], format!("{rg}[{a}][{rg}[{b}]]={rg}[{c}]", rg=v_regs, a=v_a, b=v_b, c=v_c)),
@@ -1503,16 +1680,22 @@ local {a},{b},{c}={ins}[2],{ins}[3],{ins}[4]\n\
         (op_map[Op::Jmp as usize], format!("{pc}={pc}+{a}", pc=v_pc, a=v_a)),
         (op_map[Op::JmpIfNot as usize], format!("if not {rg}[{a}] then {pc}={pc}+{b} end", rg=v_regs, a=v_a, pc=v_pc, b=v_b)),
         (op_map[Op::Call as usize], format!("local _ca={{}} for i=1,{b} do _ca[i]={rg}[{a}+i] end {rg}[{c}]={rg}[{a}]({unp}(_ca,1,{b}))", b=v_b, rg=v_regs, a=v_a, c=v_c, unp=v_unpack)),
+        (op_map[Op::CallMulti as usize], format!("local _na=math.floor({b}/65536) local _nw={b}%65536 local _ca={{}} for i=1,_na do _ca[i]={rg}[{a}+i] end local _mr={{ {rg}[{a}]({unp}(_ca,1,_na)) }} for i=0,_nw-1 do {rg}[{c}+i]=_mr[i+1] end", b=v_b, rg=v_regs, a=v_a, c=v_c, unp=v_unpack)),
         (op_map[Op::SelfCall as usize], format!("local _obj={rg}[{a}] local _sa={{}} for i=1,{c} do _sa[i]={rg}[{a}+1+i] end {rg}[{a}]=_obj[{cs}[{b}]](_obj,{unp}(_sa,1,{c}))", rg=v_regs, a=v_a, c=v_c, cs=v_consts, b=v_b, unp=v_unpack)),
-        (op_map[Op::Closure as usize], format!("local _sp={pr}[5][{b}+1] {rg}[{a}]=function(...) return {vm}(_sp,{ev},...) end", pr=v_proto, b=v_b, rg=v_regs, a=v_a, vm=v_vm, ev=v_env)),
+        (op_map[Op::Closure as usize], format!("local _sp={pr}[5][{b}+1] local _nuv={{}} for i=1,#_sp[6] do local d=_sp[6][i] if d[1]==1 then _nuv[i]={{{rg},d[2]}} else _nuv[i]={uv}[d[2]+1] end end {rg}[{a}]=function(...) return {vm}(_sp,{ev},_nuv,...) end", pr=v_proto, b=v_b, rg=v_regs, uv=v_upv, a=v_a, vm=v_vm, ev=v_env)),
         (op_map[Op::Return as usize], format!("if {b}==0 then return elseif {b}==1 then return {rg}[{a}] else local _rt={{}} for i=0,{b}-1 do _rt[i+1]={rg}[{a}+i] end return {unp}(_rt,1,{b}) end", b=v_b, rg=v_regs, a=v_a, unp=v_unpack)),
+        // Sahte (Junk) Opcode Dalları
+        (junk_ops[0], format!("{rg}[{a}]={bxor}({a},{b})+{c}", rg=v_regs, a=v_a, bxor=v_bxor, b=v_b, c=v_c)),
+        (junk_ops[1], format!("{pc}={pc}+0", pc=v_pc)),
+        (junk_ops[2], format!("{rg}[{a}]=_decoy_pool[1]", rg=v_regs, a=v_a)),
+        (junk_ops[3], format!("{rg}[{a}]=({b}*{c})%255", rg=v_regs, a=v_a, b=v_b, c=v_c)),
     ];
 
     rng.shuffle(&mut handlers);
 
     for (idx, (code_val, body)) in handlers.iter().enumerate() {
         let kw = if idx == 0 { "if" } else { "elseif" };
-        if opts.opaque_predicates && idx % 4 == 0 {
+        if opts.opaque_predicates && idx % 3 == 0 {
             let k = (rng.next_u32() % 50 + 3) as i32;
             luau.push_str(&format!(
                 "{kw} {op}=={val} and ({k}*{k}+2)>=0 then {body}\n",
@@ -1527,7 +1710,7 @@ local {a},{b},{c}={ins}[2],{ins}[3],{ins}[4]\n\
     }
     luau.push_str("end\nend\nend\n");
     luau.push_str(&format!(
-        "local _g=(getfenv and getfenv(0)) or _ENV or _G\nreturn {vm}({blob},_g,...)\nend)(...)\n",
+        "local _g=(getfenv and getfenv(0)) or _ENV or _G\nreturn {vm}({blob},_g,{{}},...)\nend)(...)\n",
         vm = v_vm, blob = v_blob
     ));
 
