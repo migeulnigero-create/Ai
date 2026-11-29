@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>God-Level Luau VM Obfuscator | Saf Rust WASM</title>
+  <title>God-Level Luau VM Obfuscator v3 | Saf Rust WASM</title>
   <style>
     :root {
       --bg: #090d16; --surface: #111827; --border: #1f2937;
@@ -60,7 +60,7 @@
 <body>
   <header>
     <div>
-      <h1>Luau VM Obfuscator v2 <span class="badge">Upvalue + Hex XOR + Junk VM</span></h1>
+      <h1>Luau VM Obfuscator v3 <span class="badge">--!strict + Upvalue + Vararg + Hex XOR</span></h1>
     </div>
     <div class="status" id="status">WASM VM motoru yükleniyor...</div>
   </header>
@@ -77,18 +77,30 @@
 
   <div class="grid">
     <div class="pane">
-      <div class="pane-head"><span>GİRİŞ: Luau Kaynak Kodu</span><span id="inLen">0 byte</span></div>
-      <textarea id="inputCode">-- Upvalue, For-In ve Çoklu Dönüş Testi
-local function sayac_yap(baslangic)
-    local n = baslangic
-    return function(ek)
-        n += ek
-        return n
+      <div class="pane-head"><span>GİRİŞ: Luau (--!strict dahil) Kaynak Kodu</span><span id="inLen">0 byte</span></div>
+      <textarea id="inputCode">--!strict
+type Callback = (...any) -> ...any
+local EventBus = {}
+EventBus.__index = EventBus
+
+function EventBus.new()
+    return setmetatable({ _listeners = {} :: { [string]: { Callback } } }, EventBus)
+end
+
+function EventBus:On(event: string, cb: Callback)
+    self._listeners[event] = self._listeners[event] or {}
+    table.insert(self._listeners[event], cb)
+end
+
+function EventBus:Emit(event: string, ...: any)
+    for _, cb in (self._listeners[event] or {}) do
+        cb(...)
     end
 end
 
-local s = sayac_yap(10)
-print("Sonuc:", s(5), s(15))</textarea>
+local bus = EventBus.new()
+bus:On("selam", function(msg: string) print("Gelen:", msg) end)
+bus:Emit("selam", "Luau VM v3 Hazir!")</textarea>
     </div>
     <div class="pane">
       <div class="pane-head"><span>ÇIKIŞ: Gömülü Register VM + Şifreli Bytecode</span><span id="outLen">0 byte</span></div>
@@ -139,7 +151,7 @@ print("Sonuc:", s(5), s(15))</textarea>
       const srcPtr = wasm.wasm_alloc(srcBytes.length);
       new Uint8Array(wasm.memory.buffer, srcPtr, srcBytes.length).set(srcBytes);
 
-      const outMax = Math.max(524288, srcBytes.length * 40);
+      const outMax = Math.max(1048576, srcBytes.length * 40);
       const outPtr = wasm.wasm_alloc(outMax);
       const seed = Math.floor(Math.random() * 0xFFFFFFFF);
       let flags = 0;
