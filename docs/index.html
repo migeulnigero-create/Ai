@@ -3,141 +3,172 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Saf Rust Mini-LLM | 2 Katmanlı Word-Level GRU</title>
+  <title>God-Level Luau VM Obfuscator | Saf Rust WASM</title>
   <style>
     :root {
-      --bg: #0f172a; --surface: #1e293b; --surface-2: #334155;
-      --accent: #f97316; --accent-soft: rgba(249, 115, 22, 0.15);
-      --text: #f8fafc; --muted: #94a3b8;
-      --user-bubble: #2563eb; --bot-bubble: #1e293b;
+      --bg: #090d16; --surface: #111827; --border: #1f2937;
+      --accent: #a855f7; --accent-2: #22d3ee; --text: #f3f4f6; --muted: #9ca3af;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background: var(--bg); color: var(--text);
-      height: 100dvh; display: flex; flex-direction: column;
+      min-height: 100dvh; display: flex; flex-direction: column; padding: 14px; gap: 12px;
     }
     header {
-      padding: 14px 16px; background: var(--surface);
-      border-bottom: 1px solid var(--surface-2);
-      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;
+      background: var(--surface); border: 1px solid var(--border); padding: 14px; border-radius: 14px;
     }
-    .title-group h1 { font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
+    h1 { font-size: 17px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
     .badge {
-      font-size: 11px; background: var(--accent-soft); color: var(--accent);
-      padding: 2px 8px; border-radius: 999px; font-weight: 600;
+      font-size: 11px; background: rgba(168, 85, 247, 0.2); color: #d8b4fe;
+      padding: 3px 9px; border-radius: 999px;
     }
-    .stats { font-size: 12px; color: var(--muted); margin-top: 2px; }
-    .temp-box { display: flex; flex-direction: column; align-items: flex-end; font-size: 12px; color: var(--muted); min-width: 110px; }
-    .temp-box input[type="range"] { width: 105px; accent-color: var(--accent); margin-top: 4px; }
-    #chat { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
-    .msg { max-width: 82%; padding: 10px 14px; border-radius: 16px; font-size: 15px; line-height: 1.45; word-wrap: break-word; }
-    .msg.user { align-self: flex-end; background: var(--user-bubble); border-bottom-right-radius: 4px; }
-    .msg.bot { align-self: flex-start; background: var(--bot-bubble); border: 1px solid var(--surface-2); border-bottom-left-radius: 4px; }
-    .msg.sys { align-self: center; background: transparent; color: var(--muted); font-size: 12px; text-align: center; padding: 4px 8px; }
-    .chips { display: flex; gap: 8px; overflow-x: auto; padding: 8px 12px; background: var(--bg); border-top: 1px solid var(--surface); -webkit-overflow-scrolling: touch; }
-    .chips::-webkit-scrollbar { display: none; }
-    .chip { white-space: nowrap; background: var(--surface); color: var(--text); border: 1px solid var(--surface-2); padding: 6px 12px; border-radius: 999px; font-size: 13px; cursor: pointer; }
-    form { display: flex; gap: 8px; padding: 10px 12px; background: var(--surface); border-top: 1px solid var(--surface-2); }
-    input[type="text"] { flex: 1; background: var(--bg); color: var(--text); border: 1px solid var(--surface-2); border-radius: 22px; padding: 11px 16px; font-size: 15px; outline: none; }
-    button { background: var(--accent); color: #fff; border: none; border-radius: 22px; padding: 0 18px; font-size: 15px; font-weight: 600; cursor: pointer; }
+    .status { font-size: 12px; color: var(--accent-2); }
+    .controls {
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+      background: var(--surface); border: 1px solid var(--border); padding: 12px; border-radius: 14px;
+    }
+    label.chk { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+    label.chk input { accent-color: var(--accent); width: 16px; height: 16px; }
+    .btns { display: flex; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+    button {
+      background: var(--accent); color: #fff; border: none; border-radius: 10px;
+      padding: 10px 16px; font-size: 14px; font-weight: 600; cursor: pointer;
+    }
+    button.sec { background: #1f2937; color: var(--text); }
     button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .grid { display: grid; grid-template-columns: 1fr; gap: 12px; flex: 1; }
+    @media (min-width: 800px) { .grid { grid-template-columns: 1fr 1fr; } }
+    .pane {
+      display: flex; flex-direction: column; gap: 6px;
+      background: var(--surface); border: 1px solid var(--border); padding: 12px; border-radius: 14px;
+    }
+    .pane-head { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+    textarea {
+      width: 100%; min-height: 240px; flex: 1; background: #05080f; color: #e5e7eb;
+      border: 1px solid var(--border); border-radius: 10px; padding: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; resize: vertical; outline: none;
+    }
+    .stats-bar {
+      display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--muted);
+      background: var(--surface); border: 1px solid var(--border); padding: 10px 14px; border-radius: 12px;
+    }
+    .stats-bar strong { color: var(--text); }
   </style>
 </head>
 <body>
   <header>
-    <div class="title-group">
-      <h1>Mini-LLM <span class="badge">2-Layer Rust WASM</span></h1>
-      <div class="stats" id="status">Model yükleniyor...</div>
+    <div>
+      <h1>Luau VM Obfuscator <span class="badge">Saf Rust WASM</span></h1>
     </div>
-    <div class="temp-box">
-      <span>Temp: <strong id="tempVal">0.60</strong></span>
-      <input type="range" id="tempSlider" min="0.1" max="1.5" step="0.05" value="0.60" />
-    </div>
+    <div class="status" id="status">WASM VM motoru yükleniyor...</div>
   </header>
-  <main id="chat">
-    <div class="msg sys">2 Katmanlı Word-Level GRU modeli (milyon+ parametre, geniş Türkçe sözlük) tarayıcında çalışıyor.</div>
-  </main>
-  <div class="chips">
-    <button type="button" class="chip">merhaba kanka nasılsın</button>
-    <button type="button" class="chip">rust dili nasıl</button>
-    <button type="button" class="chip">kahve içelim mi</button>
-    <button type="button" class="chip">yapay zeka zor mu</button>
-    <button type="button" class="chip">film önerir misin</button>
-  </div>
-  <form id="chatForm">
-    <input type="text" id="promptInput" placeholder="Kanka'ya bir şey yaz..." autocomplete="off" disabled />
-    <button type="submit" id="sendBtn" disabled>Gönder</button>
-  </form>
-  <script>
-    const chatEl = document.getElementById('chat');
-    const statusEl = document.getElementById('status');
-    const tempSlider = document.getElementById('tempSlider');
-    const tempVal = document.getElementById('tempVal');
-    const promptInput = document.getElementById('promptInput');
-    const sendBtn = document.getElementById('sendBtn');
-    const chatForm = document.getElementById('chatForm');
-    let wasm = null;
-    const encoder = new TextEncoder();
-    const decoder = new TextDecoder();
 
-    tempSlider.addEventListener('input', () => {
-      tempVal.textContent = parseFloat(tempSlider.value).toFixed(2);
-    });
-    function addMsg(text, cls) {
-      const div = document.createElement('div');
-      div.className = 'msg ' + cls;
-      div.textContent = text;
-      chatEl.appendChild(div);
-      chatEl.scrollTop = chatEl.scrollHeight;
-    }
+  <div class="controls">
+    <label class="chk"><input type="checkbox" id="optConsts" checked /> Sabit Şifreleme (Rolling XOR)</label>
+    <label class="chk"><input type="checkbox" id="optOpaque" checked /> Opaque Predicates</label>
+    <label class="chk"><input type="checkbox" id="optTamper" checked /> Anti-Tamper Guard</label>
+    <div class="btns">
+      <button type="button" class="sec" id="copyBtn">Çıktıyı Kopyala</button>
+      <button type="button" id="obfBtn" disabled>Obfuscate (VM Derle)</button>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="pane">
+      <div class="pane-head"><span>GİRİŞ: Luau Kaynak Kodu</span><span id="inLen">0 byte</span></div>
+      <textarea id="inputCode">-- Örnek Luau Script
+local function hesapla(n)
+    local toplam = 0
+    for i = 1, n, 1 do
+        toplam += i * 2
+    end
+    return toplam
+end
+
+local sonuc = hesapla(5)
+print("Sonuc:", sonuc)</textarea>
+    </div>
+    <div class="pane">
+      <div class="pane-head"><span>ÇIKIŞ: Gömülü Register VM + Şifreli Bytecode</span><span id="outLen">0 byte</span></div>
+      <textarea id="outputCode" readonly placeholder="Obfuscate edilmiş VM kodu burada görünecek..."></textarea>
+    </div>
+  </div>
+
+  <div class="stats-bar">
+    <span>VM Komutları: <strong id="stOps">-</strong></span>
+    <span>Şifreli Sabitler: <strong id="stConsts">-</strong></span>
+    <span>Fonksiyon Protoları: <strong id="stProtos">-</strong></span>
+    <span>Süre: <strong id="stTime">-</strong></span>
+  </div>
+
+  <script>
+    let wasm = null;
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+    const statusEl = document.getElementById('status');
+    const obfBtn = document.getElementById('obfBtn');
+    const copyBtn = document.getElementById('copyBtn');
+    const inputEl = document.getElementById('inputCode');
+    const outputEl = document.getElementById('outputCode');
+
     async function init() {
       try {
-        const [wasmResp, modelResp] = await Promise.all([fetch('mini_llm.wasm'), fetch('model.bin')]);
-        if (!wasmResp.ok || !modelResp.ok) throw new Error('WASM veya model.bin bulunamadı');
-        const [wasmBytes, modelBytes] = await Promise.all([wasmResp.arrayBuffer(), modelResp.arrayBuffer()]);
-        const result = await WebAssembly.instantiate(wasmBytes, {});
-        wasm = result.instance.exports;
-
-        const mArr = new Uint8Array(modelBytes);
-        const mPtr = wasm.wasm_alloc(mArr.length);
-        new Uint8Array(wasm.memory.buffer, mPtr, mArr.length).set(mArr);
-        const paramCount = wasm.load_model_bin(mPtr, mArr.length);
-        wasm.wasm_dealloc(mPtr, mArr.length);
-
-        if (paramCount < 0) throw new Error('model.bin geçersiz');
-        const vocabSize = wasm.get_vocab_size();
-        statusEl.textContent = `${paramCount.toLocaleString('tr-TR')} parametre · ${vocabSize} kelime`;
-        promptInput.disabled = false;
-        sendBtn.disabled = false;
-        addMsg('Selam kanka! Yeni 2 katmanlı kelime tabanlı beynimle hazırım.', 'bot');
-      } catch (err) {
-        statusEl.textContent = 'Yükleme hatası: ' + err.message;
-        addMsg('Model yüklenemedi. GitHub Actions derlemesinin tamamlandığından emin ol.', 'sys');
+        const resp = await fetch('obf.wasm');
+        if (!resp.ok) throw new Error('obf.wasm bulunamadı');
+        const bytes = await resp.arrayBuffer();
+        const res = await WebAssembly.instantiate(bytes, {});
+        wasm = res.instance.exports;
+        statusEl.textContent = 'Hazır (Sıfır Sunucu · Tarayıcı İçi Derleyici)';
+        obfBtn.disabled = false;
+        document.getElementById('inLen').textContent = inputEl.value.length + ' byte';
+      } catch (e) {
+        statusEl.textContent = 'Hata: ' + e.message;
       }
     }
-    function ask(text) {
-      if (!wasm || !text.trim()) return;
-      addMsg(text, 'user');
-      const pBytes = encoder.encode(text.trim());
-      const pPtr = wasm.wasm_alloc(pBytes.length);
-      new Uint8Array(wasm.memory.buffer, pPtr, pBytes.length).set(pBytes);
-      const outMax = 512;
+
+    inputEl.addEventListener('input', () => {
+      document.getElementById('inLen').textContent = inputEl.value.length + ' byte';
+    });
+
+    obfBtn.addEventListener('click', () => {
+      if (!wasm) return;
+      const t0 = performance.now();
+      const srcBytes = enc.encode(inputEl.value);
+      const srcPtr = wasm.wasm_alloc(srcBytes.length);
+      new Uint8Array(wasm.memory.buffer, srcPtr, srcBytes.length).set(srcBytes);
+
+      const outMax = Math.max(262144, srcBytes.length * 32);
       const outPtr = wasm.wasm_alloc(outMax);
       const seed = Math.floor(Math.random() * 0xFFFFFFFF);
-      const outLen = wasm.generate_reply(pPtr, pBytes.length, parseFloat(tempSlider.value), seed, outPtr, outMax);
-      const reply = decoder.decode(new Uint8Array(wasm.memory.buffer, outPtr, outLen));
-      wasm.wasm_dealloc(pPtr, pBytes.length);
+      let flags = 0;
+      if (document.getElementById('optConsts').checked) flags |= 1;
+      if (document.getElementById('optOpaque').checked) flags |= 2;
+      if (document.getElementById('optTamper').checked) flags |= 4;
+
+      const outLen = wasm.obfuscate_wasm(srcPtr, srcBytes.length, seed, flags, outPtr, outMax);
+      const outStr = dec.decode(new Uint8Array(wasm.memory.buffer, outPtr, outLen));
+
+      wasm.wasm_dealloc(srcPtr, srcBytes.length);
       wasm.wasm_dealloc(outPtr, outMax);
-      addMsg(reply || '...', 'bot');
-    }
-    chatForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const val = promptInput.value;
-      promptInput.value = '';
-      ask(val);
+
+      const dt = (performance.now() - t0).toFixed(2);
+      outputEl.value = outStr;
+      document.getElementById('outLen').textContent = outLen + ' byte';
+      document.getElementById('stOps').textContent = wasm.get_last_ops();
+      document.getElementById('stConsts').textContent = wasm.get_last_consts();
+      document.getElementById('stProtos').textContent = wasm.get_last_protos();
+      document.getElementById('stTime').textContent = dt + ' ms';
     });
-    document.querySelectorAll('.chip').forEach(btn => btn.addEventListener('click', () => ask(btn.textContent)));
+
+    copyBtn.addEventListener('click', async () => {
+      if (!outputEl.value) return;
+      await navigator.clipboard.writeText(outputEl.value);
+      copyBtn.textContent = 'Kopyalandı!';
+      setTimeout(() => copyBtn.textContent = 'Çıktıyı Kopyala', 1500);
+    });
+
     init();
   </script>
 </body>
