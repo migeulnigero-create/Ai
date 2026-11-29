@@ -1622,8 +1622,8 @@ pub fn obfuscate_luau(src: &str, opts: ObfOptions) -> Result<(String, ObfStats),
 
     // Hex + Rolling-XOR Sabit Çözücü (hem String hem Sayı çözer)
     luau.push_str(&format!(
-        "local function {dec}(h) local k,s={k},{s} local out={{}} local n=1 for i=1,#h,2 do local byte=tonumber(string.sub(h,i,i+1),16) local m=(k+((n-1)*({s}|1))%256)%256 out[n]=string.char({bxor}(byte,m)) k=(k*73+41)%256 n=n+1 end return table.concat(out) end\n",
-        dec = v_dec, k = str_key, s = str_seed, bxor = v_bxor
+        "local function {dec}(h) local k,s={k},{s} local out={{}} local n=1 for i=1,#h,2 do local byte=tonumber(string.sub(h,i,i+1),16) local m=(k+((n-1)*s)%256)%256 out[n]=string.char({bxor}(byte,m)) k=(k*73+41)%256 n=n+1 end return table.concat(out) end\n",
+        dec = v_dec, k = str_key, s = str_seed | 1, bxor = v_bxor
     ));
 
     // Sahte sabit havuzu (Decoy Constants - statik analizcileri şaşırtmak için)
