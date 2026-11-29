@@ -1,13 +1,11 @@
-name: Gece Egitimi & GitHub Pages
+name: Build Luau VM Obfuscator & Deploy Pages
 
 on:
   push:
-  schedule:
-    - cron: '0 0 * * *'
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
   pages: write
   id-token: write
 
@@ -16,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-and-train:
+  build:
     runs-on: ubuntu-latest
     steps:
       - name: Depoyu indir
@@ -25,35 +23,14 @@ jobs:
       - name: Rust WebAssembly hedefini ekle
         run: rustup target add wasm32-unknown-unknown
 
-      - name: Saf Rust Mini-LLM'i derle, egit ve README.md'yi guncelle
+      - name: CLI Obfuscator'u derle ve ornek scripti test et
         run: |
-          OWNER="${GITHUB_REPOSITORY%%/*}"
-          REPO="${GITHUB_REPOSITORY#*/}"
-          if [ "$REPO" = "${OWNER}.github.io" ]; then
-            export PAGES_URL="https://${OWNER}.github.io/"
-          else
-            export PAGES_URL="https://${OWNER}.github.io/${REPO}/"
-          fi
-          export NOW_TR=$(TZ=Europe/Istanbul date '+%Y-%m-%d %H:%M:%S TRT')
+          rustc -O main.rs -o luau_obf
+          ./luau_obf example.luau docs/sample_obfuscated.luau
 
-          rustc -O main.rs -o main
-          ./main --train-only
-          cp model.bin docs/model.bin
-
-      - name: WASM motorunu derle
+      - name: WASM VM Obfuscator motorunu derle (harici crate yok)
         run: |
-          rustc --target wasm32-unknown-unknown -O --crate-type cdylib wasm_lib.rs -o docs/mini_llm.wasm
-
-      - name: Guncellenen model.bin ve README.md'yi depoya kaydet
-        run: |
-          source status.txt
-          git config user.name "Mini-LLM Gece Botu"
-          git config user.email "actions@github.com"
-          git add model.bin docs/model.bin README.md
-          if ! git diff --cached --quiet; then
-            git commit -m "chore: gece egitimi (${PARAMS} parametre, ${VOCAB} kelime) [skip ci]"
-            git push
-          fi
+          rustc --target wasm32-unknown-unknown -O --crate-type cdylib wasm_lib.rs -o docs/obf.wasm
 
       - name: GitHub Pages yapilandir
         uses: actions/configure-pages@v5
@@ -68,7 +45,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
-    needs: build-and-train
+    needs: build
     steps:
       - name: GitHub Pages'e yayinla
         id: deployment
