@@ -1,15 +1,6 @@
-# God-Level Luau VM Obfuscator (Saf Rust + WebAssembly)
+# God-Level Luau VM Obfuscator v2 (Saf Rust + WebAssembly)
 
-Harici hiçbir kütüphane (`Cargo.toml` / crate) olmadan sıfırdan Saf Rust ile yazılmış **Register-Tabanlı Sanal Makine (VM) Obfuscator**.
+Harici hiçbir kütüphane (`Cargo.toml` / crate) olmadan sıfırdan Saf Rust ile yazılmış, **Upvalue (Closure)**, **Çoklu Dönüş (`a, b = f()`)**, **For-In Döngüleri**, **Hex Rolling-XOR Sabit Şifreleme**, **Junk Opcode** ve **Anti-Tamper** korumalı Register-Tabanlı VM Obfuscator.
 
-## Özellikler
-- **Tam Luau Lexer & Recursive-Descent Parser:** Değişkenler, döngüler (`for`, `while`, `repeat`), koşullar (`if/elseif/else`), tablolar, fonksiyonlar (`local function`), metot çağrıları (`obj:Method()`) ve birleşik atamalar (`+=`, `-=`, `..=`).
-- **Özel Register-Tabanlı VM Bytecode Derleyicisi:** AST'yi 28 komutluk özel sanal makine bytecode'una derler.
-- **Dinamik Opcode Karıştırma:** Her derlemede tüm opcode numaraları rastgele permüte edilir ve `PC` tabanlı XOR maskesiyle paketlenir.
-- **Rolling-Key Sabit Şifreleme:** Tüm string sabitleri dinamik XOR anahtar akışıyla şifrelenir; çıktıda düz metin kalmaz.
-- **Opaque Predicates & Polimorfik VM:** Rastgele değişken isimleri ve sahte dallanma koşullarıyla gömülü Luau VM yorumlayıcısı üretir.
-
-## Mobil Kurulum (GitHub Pages)
-1. ZIP'i açıp tüm dosyaları yeni bir GitHub reposuna yükleyin.
-2. **Settings → Pages → Build and deployment → Source** ayarını **GitHub Actions** yapın.
-3. Yayınlanan `github.io` sayfasından telefonunuzla doğrudan Luau kodlarını obfuscate edin!
+## Doğrulama Testleri (CI)
+GitHub Actions her push işleminde `test_suite.luau` dosyasını (değişkenler, döngüler, tablolar, `ipairs`, metot çağrıları, upvalue closure'lar, çoklu dönüşler, özyineleme) hem orijinal hem de obfuscate edilmiş haliyle çalıştırıp çıktıları `diff` ile karşılaştırarak **%100 uyumluluğu** otomatik doğrular.
