@@ -1,12 +1,15 @@
-name: Train Mini-LLM & Deploy to GitHub Pages
+name: Gece Egitimi & GitHub Pages
 
 on:
   push:
     branches: [ main, master ]
+  schedule:
+    # Her gece Türkiye saatiyle 03:00'te (UTC 00:00) otomatik çalışır
+    - cron: '0 0 * * *'
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -24,7 +27,7 @@ jobs:
       - name: Rust WebAssembly hedefini ekle
         run: rustup target add wasm32-unknown-unknown
 
-      - name: Saf Rust Mini-LLM'i derle ve eğit (model.bin üret)
+      - name: Saf Rust Mini-LLM'i derle ve eğit (mevcut model.bin varsa devam et)
         run: |
           rustc -O main.rs -o main
           ./main --train-only
@@ -33,6 +36,59 @@ jobs:
       - name: WASM motorunu derle (harici crate yok)
         run: |
           rustc --target wasm32-unknown-unknown -O --crate-type cdylib wasm_lib.rs -o docs/mini_llm.wasm
+
+      - name: Anlık durumu ve GitHub Pages linkini README.md'ye yaz
+        run: |
+          OWNER="${{ github.repository_owner }}"
+          REPO="${{ github.event.repository.name }}"
+          if [ "$REPO" = "${OWNER}.github.io" ]; then
+            PAGES_URL="https://${OWNER}.github.io/"
+          else
+            PAGES_URL="https://${OWNER}.github.io/${REPO}/"
+          fi
+
+          source status.txt
+          NOW_TR=$(TZ=Europe/Istanbul date '+%Y-%m-%d %H:%M:%S TRT')
+
+          cat <<EOF > README.md
+# Saf Rust Mini-LLM (Kendi Kendini Geliştiren Yapay Zeka)
+
+Harici hiçbir kütüphane (\`Cargo.toml\` / crate) olmadan sıfırdan yazılmış **~100.000 parametreli** Türkçe Char-Level GRU dil modeli. Her gece otomatik olarak uyanır, \`model.bin\` ağırlıklarını daha da eğitir, bu dosyayı günceller ve canlı sohbet arayüzünü yayınlar.
+
+## Canlı Sohbet (GitHub Pages)
+- **Web Arayüzü:** [${PAGES_URL}](${PAGES_URL})
+
+## Anlık Model Durumu
+| Özellik | Değer |
+| :--- | :--- |
+| **Son Güncelleme** | \`${NOW_TR}\` |
+| **Eğitim Modu** | ${MODE} |
+| **Veri Kaynağı** | \`${SOURCE}\` (${SAMPLES} örnek) |
+| **Toplam Parametre** | ${PARAMS} (Alfabe: ${VOCAB} karakter) |
+| **Son Tur Adımı** | ${STEPS} adım |
+| **Son Ortalama Loss** | \`${LOSS}\` |
+
+## Anlık Örnek Çıktılar
+- **Sen:** \`${Q1}\`  
+  **Kanka:** \`${A1}\`
+- **Sen:** \`${Q2}\`  
+  **Kanka:** \`${A2}\`
+
+## Mobil Kullanım (3 Adım)
+1. **Settings → Pages → Build and deployment → Source** ayarını **GitHub Actions** yapın.
+2. Veri setini büyütmek için mobilden \`sohbet.txt\` dosyasını düzenleyip kaydedin.
+3. Her gece **03:00 (TRT)**'te GitHub Actions otomatik çalışır veya **Actions** sekmesinden manuel tetikleyebilirsiniz.
+EOF
+
+      - name: Güncellenen model.bin ve README.md'yi depoya kaydet
+        run: |
+          git config user.name "Mini-LLM Gece Botu"
+          git config user.email "actions@github.com"
+          git add model.bin docs/model.bin README.md
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: gece egitimi ve anlik README guncellemesi [skip ci]"
+            git push
+          fi
 
       - name: GitHub Pages yapılandır
         uses: actions/configure-pages@v5
