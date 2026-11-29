@@ -20,30 +20,27 @@ jobs:
       - name: Depoyu indir
         uses: actions/checkout@v4
 
-      - name: Lua calistiricisini kur (Otomatik dogrulama testi icin)
+      - name: Lua calistiricisini kur
         run: sudo apt-get update && sudo apt-get install -y lua5.1
 
       - name: Rust WebAssembly hedefini ekle
         run: rustup target add wasm32-unknown-unknown
 
-      - name: CLI Obfuscator'u derle ve tum Luau fonksiyonlarini test et
+      - name: CLI Obfuscator'u derle ve tum testleri calistir
         run: |
           rustc -O main.rs -o luau_obf
           ./luau_obf test_suite.luau docs/test_obfuscated.luau
           ./luau_obf example.luau docs/sample_obfuscated.luau
+          ./luau_obf strict_demo.luau docs/strict_obfuscated.luau
 
           lua5.1 test_suite.luau > orig_out.txt
           lua5.1 docs/test_obfuscated.luau > obf_out.txt
-          echo "--- Orijinal Cikti ---"
-          cat orig_out.txt
-          echo "--- Obfuscated VM Ciktisi ---"
-          cat obf_out.txt
-                    diff -u orig_out.txt obf_out.txt
-          echo "--- Luau (+=) Obfuscated Ornek Testi ---"
+          diff -u orig_out.txt obf_out.txt
           lua5.1 docs/sample_obfuscated.luau
-          echo "TUM LUAU TESTLERI %100 BASARILI!"
+          lua5.1 docs/strict_obfuscated.luau
+          echo "TUM LUAU + --!strict TESTLERI %100 BASARILI!"
 
-      - name: WASM VM Obfuscator motorunu derle (harici crate yok)
+      - name: WASM VM Obfuscator motorunu derle
         run: |
           rustc --target wasm32-unknown-unknown -O --crate-type cdylib wasm_lib.rs -o docs/obf.wasm
 
