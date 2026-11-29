@@ -696,6 +696,7 @@ fn main() {
     let mut rng = Rng::from_time();
     let model_path = "model.bin";
     let mut should_train = true;
+    let mut continue_from_saved = false;
 
     if !train_only && Path::new(model_path).exists() {
         println!("\nDiskte kayıtlı '{}' bulundu.", model_path);
@@ -706,11 +707,47 @@ fn main() {
         if choice.trim() == "1" {
             should_train = false;
         }
+    } else if train_only && Path::new(model_path).exists() {
+        continue_from_saved = true;
     }
 
     let (model, vocab) = if should_train {
         let (corpus, source_name) = load_dataset();
-        let vocab = Vocab::from_corpus(&corpus);
+        let mut vocab = Vocab::from_corpus(&corpus);
+        let embed_dim = 48;
+        let hidden_dim = 144;
+        let mut init_rng = Rng::new(42);
+
+        let (mut model, mode_label, total_steps, lr) = if continue_from_saved {
+            if let Ok((loaded_m, loaded_v)) = GruModel::load_bin(model_path) {
+                if loaded_v.len() == vocab.len() {
+                    vocab = loaded_v;
+                    (loaded_m, "Devam Eden Gece Eğitimi (Fine-Tune)", 1500usize, 0.0015f32)
+                } else {
+                    (
+                        GruModel::new(vocab.len(), embed_dim, hidden_dim, &mut init_rng),
+                        "Yeni Alfabe -> Sıfırdan Eğitim",
+                        3000usize,
+                        0.003f32,
+                    )
+                }
+            } else {
+                (
+                    GruModel::new(vocab.len(), embed_dim, hidden_dim, &mut init_rng),
+                    "Sıfırdan Eğitim",
+                    3000usize,
+                    0.003f32,
+                )
+            }
+        } else {
+            (
+                GruModel::new(vocab.len(), embed_dim, hidden_dim, &mut init_rng),
+                "Sıfırdan Eğitim",
+                3000usize,
+                0.003f32,
+            )
+        };
+
         let samples: Vec<Vec<usize>> = corpus
             .lines()
             .map(|l| l.trim())
@@ -719,20 +756,15 @@ fn main() {
             .filter(|ids| ids.len() >= 4)
             .collect();
 
-        let embed_dim = 48;
-        let hidden_dim = 144;
-        let mut init_rng = Rng::new(42);
-        let mut model = GruModel::new(vocab.len(), embed_dim, hidden_dim, &mut init_rng);
-
-        println!("\nVeri Kaynağı      : {}", source_name);
+        println!("\nEğitim Modu       : {}", mode_label);
+        println!("Veri Kaynağı      : {}", source_name);
         println!("Örnek Sayısı      : {}", samples.len());
         println!("Alfabe Boyutu (V) : {}", vocab.len());
         println!("Toplam Parametre  : {}", model.param_count());
         println!("\nEğitim başlıyor...\n");
 
-        let total_steps = 3000;
-        let lr = 0.003f32;
         let mut running_loss = 0.0f32;
+        let mut last_avg_loss = 0.0f32;
 
         for step in 1..=total_steps {
             let idx = rng.gen_range(samples.len());
@@ -740,7 +772,8 @@ fn main() {
             running_loss += loss;
 
             if step % 100 == 0 {
-                println!("Adım {:>4}/{} | Ortalama Loss: {:.4}", step, total_steps, running_loss / 100.0);
+                last_avg_loss = running_loss / 100.0;
+                println!("Adım {:>4}/{} | Ortalama Loss: {:.4}", step, total_steps, last_avg_loss);
                 running_loss = 0.0;
             }
         }
@@ -750,6 +783,29 @@ fn main() {
 
         let (loaded_model, loaded_vocab) =
             GruModel::load_bin(model_path).expect("model.bin okunamadı");
+
+        let test_q1 = "merhaba kanka nasılsın";
+        let test_a1 = loaded_model.generate(&loaded_vocab, &format!("<S>{}<C>", test_q1), 0.4, 100, &mut rng);
+        let test_q2 = "rust dili nasıl";
+        let test_a2 = loaded_model.generate(&loaded_vocab, &format!("<S>{}<C>", test_q2), 0.4, 100, &mut rng);
+
+        // Anlık durum özetini status.txt dosyasına yaz (README.md otomasyonu için)
+        let status_text = format!(
+            "MODE={}\nSOURCE={}\nSAMPLES={}\nVOCAB={}\nPARAMS={}\nSTEPS={}\nLOSS={:.4}\nQ1={}\nA1={}\nQ2={}\nA2={}\n",
+            mode_label,
+            source_name,
+            samples.len(),
+            loaded_vocab.len(),
+            loaded_model.param_count(),
+            total_steps,
+            last_avg_loss,
+            test_q1,
+            test_a1,
+            test_q2,
+            test_a2
+        );
+        let _ = std::fs::write("status.txt", status_text);
+
         println!(
             "Doğrulama: '{}' diskten başarıyla tekrar okundu ({} parametre).\n",
             model_path,
@@ -769,8 +825,6 @@ fn main() {
     };
 
     if train_only {
-        let test_reply = model.generate(&vocab, "<S>merhaba kanka nasılsın<C>", 0.5, 100, &mut rng);
-        println!("Test Çıktısı -> Kanka: {}", test_reply);
         return;
     }
 
