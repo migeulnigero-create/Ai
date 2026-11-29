@@ -142,6 +142,16 @@ impl Param {
         }
     }
 
+    fn from_data(data: Vec<f32>) -> Self {
+        let size = data.len();
+        Self {
+            data,
+            grad: vec![0.0; size],
+            m: vec![0.0; size],
+            v: vec![0.0; size],
+        }
+    }
+
     fn xavier(rows: usize, cols: usize, rng: &mut Rng) -> Self {
         let size = rows * cols;
         let limit = (6.0 / (rows + cols) as f32).sqrt();
@@ -149,12 +159,7 @@ impl Param {
         for _ in 0..size {
             data.push((rng.next_f32() * 2.0 - 1.0) * limit);
         }
-        Self {
-            data,
-            grad: vec![0.0; size],
-            m: vec![0.0; size],
-            v: vec![0.0; size],
-        }
+        Self::from_data(data)
     }
 
     fn zero_grad(&mut self) {
@@ -231,6 +236,48 @@ fn softmax(logits: &[f32], temp: f32) -> Vec<f32> {
     probs
 }
 
+fn expand_cols(old: &[f32], rows: usize, old_cols: usize, new_cols: usize, rng: &mut Rng) -> Param {
+    let mut out = vec![0.0f32; rows * new_cols];
+    let limit = (6.0 / (rows + new_cols) as f32).sqrt() * 0.5;
+    for r in 0..rows {
+        for c in 0..old_cols {
+            out[r * new_cols + c] = old[r * old_cols + c];
+        }
+        for c in old_cols..new_cols {
+            out[r * new_cols + c] = (rng.next_f32() * 2.0 - 1.0) * limit;
+        }
+    }
+    Param::from_data(out)
+}
+
+fn expand_square(old: &[f32], old_dim: usize, new_dim: usize, rng: &mut Rng) -> Param {
+    let mut out = vec![0.0f32; new_dim * new_dim];
+    let limit = (6.0 / (new_dim * 2) as f32).sqrt() * 0.5;
+    for r in 0..new_dim {
+        for c in 0..new_dim {
+            if r < old_dim && c < old_dim {
+                out[r * new_dim + c] = old[r * old_dim + c];
+            } else {
+                out[r * new_dim + c] = (rng.next_f32() * 2.0 - 1.0) * limit;
+            }
+        }
+    }
+    Param::from_data(out)
+}
+
+fn expand_vec(old: &[f32], new_len: usize) -> Param {
+    let mut out = vec![0.0f32; new_len];
+    let copy_len = old.len().min(new_len);
+    out[..copy_len].copy_from_slice(&old[..copy_len]);
+    Param::from_data(out)
+}
+
+fn expand_rows_zero(old: &[f32], old_rows: usize, new_rows: usize, cols: usize) -> Param {
+    let mut out = vec![0.0f32; new_rows * cols];
+    out[..old_rows * cols].copy_from_slice(old);
+    Param::from_data(out)
+}
+
 struct GruStepCache {
     x_id: usize,
     h_prev: Vec<f32>,
@@ -278,6 +325,28 @@ impl GruModel {
             w_out: Param::xavier(hidden_dim, vocab_size, rng),
             b_out: Param::zeros(vocab_size),
         }
+    }
+
+    fn expand_hidden(&mut self, add_neurons: usize, rng: &mut Rng) {
+        let old_h = self.hidden_dim;
+        let new_h = old_h + add_neurons;
+        let e = self.embed_dim;
+        let v = self.vocab_size;
+
+        self.w_z = expand_cols(&self.w_z.data, e, old_h, new_h, rng);
+        self.u_z = expand_square(&self.u_z.data, old_h, new_h, rng);
+        self.b_z = expand_vec(&self.b_z.data, new_h);
+
+        self.w_r = expand_cols(&self.w_r.data, e, old_h, new_h, rng);
+        self.u_r = expand_square(&self.u_r.data, old_h, new_h, rng);
+        self.b_r = expand_vec(&self.b_r.data, new_h);
+
+        self.w_n = expand_cols(&self.w_n.data, e, old_h, new_h, rng);
+        self.u_n = expand_square(&self.u_n.data, old_h, new_h, rng);
+        self.b_n = expand_vec(&self.b_n.data, new_h);
+
+        self.w_out = expand_rows_zero(&self.w_out.data, old_h, new_h, v);
+        self.hidden_dim = new_h;
     }
 
     fn param_count(&self) -> usize {
@@ -715,38 +784,40 @@ fn main() {
         let (corpus, source_name) = load_dataset();
         let mut vocab = Vocab::from_corpus(&corpus);
         let embed_dim = 48;
-        let hidden_dim = 144;
+        let initial_hidden_dim = 144;
         let mut init_rng = Rng::new(42);
 
-        let (mut model, mode_label, total_steps, lr) = if continue_from_saved {
-            if let Ok((loaded_m, loaded_v)) = GruModel::load_bin(model_path) {
+        let (mut model, prev_params, prev_h, mode_label, total_steps, lr) = if continue_from_saved {
+            if let Ok((mut loaded_m, loaded_v)) = GruModel::load_bin(model_path) {
                 if loaded_v.len() == vocab.len() {
                     vocab = loaded_v;
-                    (loaded_m, "Devam Eden Gece Eğitimi (Fine-Tune)", 1500usize, 0.0015f32)
+                    let old_p = loaded_m.param_count();
+                    let old_h = loaded_m.hidden_dim;
+                    // Her gece gizli katmanı +4 nöron büyüt (maksimum 256 nöron)
+                    if old_h < 256 {
+                        loaded_m.expand_hidden(4, &mut rng);
+                        (loaded_m, old_p, old_h, "Gece Büyümesi (+4 Nöron & Fine-Tune)", 1500usize, 0.0015f32)
+                    } else {
+                        (loaded_m, old_p, old_h, "Gece Eğitimi (Maksimum Kapasite)", 1500usize, 0.0012f32)
+                    }
                 } else {
-                    (
-                        GruModel::new(vocab.len(), embed_dim, hidden_dim, &mut init_rng),
-                        "Yeni Alfabe -> Sıfırdan Eğitim",
-                        3000usize,
-                        0.003f32,
-                    )
+                    let m = GruModel::new(vocab.len(), embed_dim, initial_hidden_dim, &mut init_rng);
+                    let p = m.param_count();
+                    (m, p, initial_hidden_dim, "Yeni Alfabe -> Sıfırdan Eğitim", 3000usize, 0.003f32)
                 }
             } else {
-                (
-                    GruModel::new(vocab.len(), embed_dim, hidden_dim, &mut init_rng),
-                    "Sıfırdan Eğitim",
-                    3000usize,
-                    0.003f32,
-                )
+                let m = GruModel::new(vocab.len(), embed_dim, initial_hidden_dim, &mut init_rng);
+                let p = m.param_count();
+                (m, p, initial_hidden_dim, "İlk Kurulum Eğitimi (~100K)", 3000usize, 0.003f32)
             }
         } else {
-            (
-                GruModel::new(vocab.len(), embed_dim, hidden_dim, &mut init_rng),
-                "Sıfırdan Eğitim",
-                3000usize,
-                0.003f32,
-            )
+            let m = GruModel::new(vocab.len(), embed_dim, initial_hidden_dim, &mut init_rng);
+            let p = m.param_count();
+            (m, p, initial_hidden_dim, "İlk Kurulum Eğitimi (~100K)", 3000usize, 0.003f32)
         };
+
+        let new_params = model.param_count();
+        let added_params = new_params.saturating_sub(prev_params);
 
         let samples: Vec<Vec<usize>> = corpus
             .lines()
@@ -760,7 +831,8 @@ fn main() {
         println!("Veri Kaynağı      : {}", source_name);
         println!("Örnek Sayısı      : {}", samples.len());
         println!("Alfabe Boyutu (V) : {}", vocab.len());
-        println!("Toplam Parametre  : {}", model.param_count());
+        println!("Gizli Katman (H)  : {} -> {}", prev_h, model.hidden_dim);
+        println!("Toplam Parametre  : {} (+{} yeni)", new_params, added_params);
         println!("\nEğitim başlıyor...\n");
 
         let mut running_loss = 0.0f32;
@@ -789,14 +861,17 @@ fn main() {
         let test_q2 = "rust dili nasıl";
         let test_a2 = loaded_model.generate(&loaded_vocab, &format!("<S>{}<C>", test_q2), 0.4, 100, &mut rng);
 
-        // Anlık durum özetini status.txt dosyasına yaz (README.md otomasyonu için)
         let status_text = format!(
-            "MODE={}\nSOURCE={}\nSAMPLES={}\nVOCAB={}\nPARAMS={}\nSTEPS={}\nLOSS={:.4}\nQ1={}\nA1={}\nQ2={}\nA2={}\n",
+            "MODE=\"{}\"\nSOURCE=\"{}\"\nSAMPLES={}\nVOCAB={}\nPREV_H={}\nNEW_H={}\nPREV_PARAMS={}\nPARAMS={}\nADDED_PARAMS={}\nSTEPS={}\nLOSS={:.4}\nQ1=\"{}\"\nA1=\"{}\"\nQ2=\"{}\"\nA2=\"{}\"\n",
             mode_label,
             source_name,
             samples.len(),
             loaded_vocab.len(),
+            prev_h,
+            loaded_model.hidden_dim,
+            prev_params,
             loaded_model.param_count(),
+            added_params,
             total_steps,
             last_avg_loss,
             test_q1,
