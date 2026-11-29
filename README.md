@@ -8,21 +8,21 @@ Harici hiçbir kütüphane (`Cargo.toml` / crate) olmadan sıfırdan yazılmış
 ## Anlık Model Durumu
 | Özellik | Değer |
 | :--- | :--- |
-| **Son Güncelleme** | `2026-11-29 17:55:37 TRT` |
+| **Son Güncelleme** | `2026-11-29 23:23:49 TRT` |
 | **Mimari** | 2 Katmanlı Word-Level GRU (Top-K + Repetition Penalty) |
-| **Eğitim Modu** | İlk Kurulum Eğitimi (2 Katmanlı GRU) |
-| **Toplam Parametre** | **1181998** (Önceki: 1181998, Eklenen: +0) |
-| **Gizli Katman (H)** | 320 → **320** nöron (x2 katman) |
+| **Eğitim Modu** | Gece Büyümesi (+16 Nöron/Katman & Fine-Tune) |
+| **Toplam Parametre** | **1287534** (Önceki: 1181998, Eklenen: +105536) |
+| **Gizli Katman (H)** | 320 → **336** nöron (x2 katman) |
 | **Kelime Dağarcığı (V)** | **302 kelime** |
 | **Veri Kaynağı** | `sohbet.txt` (1526 örnek) |
-| **Son Tur Adımı** | 2000 adım |
-| **Son Ortalama Loss** | `0.5144` |
+| **Son Tur Adımı** | 1200 adım |
+| **Son Ortalama Loss** | `0.4659` |
 
 ## Anlık Örnek Çıktılar
 - **Sen:** `merhaba kanka nasılsın`  
-  **Kanka:** `iyiyim kanka bugün enerji doluyum senin keyfin nasıl. bugün akıcı bir çalışma üzerinde hazırlıyoruz.`
+  **Kanka:** `iyiyim kanka bugün enerji doluyum senin keyfin nasıl. bugün ilginç bir müzik üzerinde geliştiriyoruz.`
 - **Sen:** `rust dili nasıl`  
-  **Kanka:** `çok hızlı güvenli ve bellek dostu bir sistem programlama dili kanka. bugün akıcı bir çalışma üzerinde hazırlıyoruz.`
+  **Kanka:** `sence çok güvenli ve bellek dostu bir sistem programlama dili kanka. bugün sağlam bir tasarım üzerinde geliştiriyoruz.`
 
 ## Mobil Kullanım (3 Adım)
 1. **Settings → Pages → Build and deployment → Source** ayarını **GitHub Actions** yapın.
