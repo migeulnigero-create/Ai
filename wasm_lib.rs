@@ -27,6 +27,66 @@ impl Rng {
     }
 }
 
+fn tr_lowercase(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            'I' => out.push('ı'),
+            'İ' => out.push('i'),
+            'Ç' => out.push('ç'),
+            'Ğ' => out.push('ğ'),
+            'Ö' => out.push('ö'),
+            'Ş' => out.push('ş'),
+            'Ü' => out.push('ü'),
+            _ => {
+                for lc in c.to_lowercase() {
+                    out.push(lc);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn tokenize_text(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut current = String::new();
+
+    while i < text.len() {
+        let rest = &text[i..];
+        if rest.starts_with("<S>") || rest.starts_with("<C>") || rest.starts_with("<B>") {
+            if !current.is_empty() {
+                out.push(tr_lowercase(&current));
+                current.clear();
+            }
+            out.push(rest[..3].to_string());
+            i += 3;
+            continue;
+        }
+        let c = rest.chars().next().unwrap();
+        if c.is_whitespace() {
+            if !current.is_empty() {
+                out.push(tr_lowercase(&current));
+                current.clear();
+            }
+        } else if matches!(c, '.' | ',' | '!' | '?' | ':' | ';' | '(' | ')' | '"') {
+            if !current.is_empty() {
+                out.push(tr_lowercase(&current));
+                current.clear();
+            }
+            out.push(c.to_string());
+        } else {
+            current.push(c);
+        }
+        i += c.len_utf8();
+    }
+    if !current.is_empty() {
+        out.push(tr_lowercase(&current));
+    }
+    out
+}
+
 struct Vocab {
     tokens: Vec<String>,
     token_to_id: HashMap<String, usize>,
@@ -34,37 +94,26 @@ struct Vocab {
 
 impl Vocab {
     fn encode(&self, text: &str) -> Vec<usize> {
-        let mut ids = Vec::new();
-        let mut i = 0;
-        while i < text.len() {
-            let rest = &text[i..];
-            if rest.starts_with("<S>") {
-                ids.push(0);
-                i += 3;
-                continue;
-            } else if rest.starts_with("<C>") {
-                ids.push(1);
-                i += 3;
-                continue;
-            } else if rest.starts_with("<B>") {
-                ids.push(2);
-                i += 3;
-                continue;
-            }
-            let c = rest.chars().next().unwrap();
-            let s = c.to_string();
-            if let Some(&id) = self.token_to_id.get(&s) {
-                ids.push(id);
-            } else if let Some(&space_id) = self.token_to_id.get(" ") {
-                ids.push(space_id);
-            }
-            i += c.len_utf8();
-        }
-        ids
+        tokenize_text(text)
+            .into_iter()
+            .map(|tok| *self.token_to_id.get(&tok).unwrap_or(&3))
+            .collect()
     }
 
-    fn decode_token(&self, id: usize) -> &str {
-        self.tokens.get(id).map(|s| s.as_str()).unwrap_or("")
+    fn detokenize(&self, ids: &[usize]) -> String {
+        let mut out = String::new();
+        for &id in ids {
+            let tok = self.tokens.get(id).map(|s| s.as_str()).unwrap_or("");
+            if tok.is_empty() || matches!(tok, "<S>" | "<C>" | "<B>" | "<UNK>") {
+                continue;
+            }
+            let is_punct = matches!(tok, "." | "," | "!" | "?" | ":" | ";" | ")");
+            if !out.is_empty() && !is_punct && !out.ends_with('(') {
+                out.push(' ');
+            }
+            out.push_str(tok);
+        }
+        out
     }
 }
 
@@ -112,113 +161,132 @@ fn softmax(logits: &[f32], temp: f32) -> Vec<f32> {
     probs
 }
 
-struct GruModel {
-    vocab_size: usize,
-    embed_dim: usize,
-    hidden_dim: usize,
-    emb: Vec<f32>,
-    w_z: Vec<f32>,
-    u_z: Vec<f32>,
-    b_z: Vec<f32>,
-    w_r: Vec<f32>,
-    u_r: Vec<f32>,
-    b_r: Vec<f32>,
-    w_n: Vec<f32>,
-    u_n: Vec<f32>,
-    b_n: Vec<f32>,
-    w_out: Vec<f32>,
-    b_out: Vec<f32>,
+struct GruLayer {
+    h_dim: usize,
+    w_z: Vec<f32>, u_z: Vec<f32>, b_z: Vec<f32>,
+    w_r: Vec<f32>, u_r: Vec<f32>, b_r: Vec<f32>,
+    w_n: Vec<f32>, u_n: Vec<f32>, b_n: Vec<f32>,
 }
 
-impl GruModel {
+impl GruLayer {
     fn param_count(&self) -> usize {
-        self.emb.len()
-            + self.w_z.len()
-            + self.u_z.len()
-            + self.b_z.len()
-            + self.w_r.len()
-            + self.u_r.len()
-            + self.b_r.len()
-            + self.w_n.len()
-            + self.u_n.len()
-            + self.b_n.len()
-            + self.w_out.len()
-            + self.b_out.len()
+        self.w_z.len() + self.u_z.len() + self.b_z.len()
+            + self.w_r.len() + self.u_r.len() + self.b_r.len()
+            + self.w_n.len() + self.u_n.len() + self.b_n.len()
     }
 
-    fn step_forward(&self, x_id: usize, h_prev: &[f32]) -> (Vec<f32>, Vec<f32>) {
-        let e_dim = self.embed_dim;
-        let h_dim = self.hidden_dim;
-        let e_vec = &self.emb[x_id * e_dim..(x_id + 1) * e_dim];
-
+    fn forward(&self, x: &[f32], h_prev: &[f32]) -> Vec<f32> {
         let mut az = self.b_z.clone();
-        mat_vec_mul_add(e_vec, &self.w_z, &mut az);
+        mat_vec_mul_add(x, &self.w_z, &mut az);
         mat_vec_mul_add(h_prev, &self.u_z, &mut az);
         let z: Vec<f32> = az.into_iter().map(sigmoid).collect();
 
         let mut ar = self.b_r.clone();
-        mat_vec_mul_add(e_vec, &self.w_r, &mut ar);
+        mat_vec_mul_add(x, &self.w_r, &mut ar);
         mat_vec_mul_add(h_prev, &self.u_r, &mut ar);
         let r: Vec<f32> = ar.into_iter().map(sigmoid).collect();
 
-        let mut r_h = vec![0.0f32; h_dim];
-        for i in 0..h_dim {
+        let mut r_h = vec![0.0f32; self.h_dim];
+        for i in 0..self.h_dim {
             r_h[i] = r[i] * h_prev[i];
         }
         let mut an = self.b_n.clone();
-        mat_vec_mul_add(e_vec, &self.w_n, &mut an);
+        mat_vec_mul_add(x, &self.w_n, &mut an);
         mat_vec_mul_add(&r_h, &self.u_n, &mut an);
         let h_tilde: Vec<f32> = an.into_iter().map(|v| v.tanh()).collect();
 
-        let mut h_next = vec![0.0f32; h_dim];
-        for i in 0..h_dim {
+        let mut h_next = vec![0.0f32; self.h_dim];
+        for i in 0..self.h_dim {
             h_next[i] = (1.0 - z[i]) * h_prev[i] + z[i] * h_tilde[i];
         }
+        h_next
+    }
+}
 
-        let mut logits = self.b_out.clone();
-        mat_vec_mul_add(&h_next, &self.w_out, &mut logits);
-        (h_next, logits)
+struct DeepGruModel {
+    vocab_size: usize,
+    embed_dim: usize,
+    hidden_dim: usize,
+    emb: Vec<f32>,
+    l1: GruLayer,
+    l2: GruLayer,
+    w_out: Vec<f32>,
+    b_out: Vec<f32>,
+}
+
+impl DeepGruModel {
+    fn param_count(&self) -> usize {
+        self.emb.len() + self.l1.param_count() + self.l2.param_count() + self.w_out.len() + self.b_out.len()
     }
 
-    fn generate(&self, vocab: &Vocab, prompt: &str, temp: f32, max_len: usize, rng: &mut Rng) -> String {
+    fn step_forward(&self, x_id: usize, h1_prev: &[f32], h2_prev: &[f32]) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+        let e_vec = &self.emb[x_id * self.embed_dim..(x_id + 1) * self.embed_dim];
+        let h1 = self.l1.forward(e_vec, h1_prev);
+        let h2 = self.l2.forward(&h1, h2_prev);
+        let mut logits = self.b_out.clone();
+        mat_vec_mul_add(&h2, &self.w_out, &mut logits);
+        (h1, h2, logits)
+    }
+
+    fn generate(&self, vocab: &Vocab, prompt: &str, temp: f32, max_tokens: usize, rng: &mut Rng) -> String {
         let prompt_ids = vocab.encode(prompt);
-        let mut h = vec![0.0f32; self.hidden_dim];
+        let mut h1 = vec![0.0f32; self.hidden_dim];
+        let mut h2 = vec![0.0f32; self.hidden_dim];
         let mut last_logits = vec![0.0f32; self.vocab_size];
 
         for &id in &prompt_ids {
-            let (h_next, logits) = self.step_forward(id, &h);
-            h = h_next;
+            let (nh1, nh2, logits) = self.step_forward(id, &h1, &h2);
+            h1 = nh1;
+            h2 = nh2;
             last_logits = logits;
         }
 
-        let mut output = String::new();
-        for _ in 0..max_len {
-            let probs = softmax(&last_logits, temp);
-            let r = rng.next_f32();
+        let mut generated_ids = Vec::new();
+        for _ in 0..max_tokens {
+            let mut adj = last_logits.clone();
+            adj[0] = -1e9;
+            adj[1] = -1e9;
+            adj[3] = -1e9;
+            for &prev_id in &generated_ids {
+                if adj[prev_id] > 0.0 {
+                    adj[prev_id] /= 1.25;
+                } else {
+                    adj[prev_id] *= 1.25;
+                }
+            }
+
+            let probs_all = softmax(&adj, temp);
+            let mut indexed: Vec<(usize, f32)> = probs_all.into_iter().enumerate().collect();
+            indexed.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            indexed.truncate(15);
+
+            let sum_k: f32 = indexed.iter().map(|x| x.1).sum();
+            let r = rng.next_f32() * sum_k;
             let mut cdf = 0.0f32;
-            let mut next_id = probs.len() - 1;
-            for (idx, &p) in probs.iter().enumerate() {
-                cdf += p;
+            let mut next_id = indexed[0].0;
+            for (idx, p) in &indexed {
+                cdf += *p;
                 if r <= cdf {
-                    next_id = idx;
+                    next_id = *idx;
                     break;
                 }
             }
 
-            if next_id == 2 || next_id == 0 {
+            if next_id == 2 {
                 break;
             }
-            output.push_str(vocab.decode_token(next_id));
+            generated_ids.push(next_id);
 
-            let (h_next, logits) = self.step_forward(next_id, &h);
-            h = h_next;
+            let (nh1, nh2, logits) = self.step_forward(next_id, &h1, &h2);
+            h1 = nh1;
+            h2 = nh2;
             last_logits = logits;
         }
-        output
+        vocab.detokenize(&generated_ids)
     }
 
     fn from_bytes(bytes: &[u8]) -> Option<(Self, Vocab)> {
-        if bytes.len() < 8 || &bytes[0..4] != b"MLLM" {
+        if bytes.len() < 8 || &bytes[0..4] != b"MLL2" {
             return None;
         }
         let mut pos = 4usize;
@@ -269,15 +337,18 @@ impl GruModel {
             embed_dim,
             hidden_dim,
             emb: read_vec(&mut pos)?,
-            w_z: read_vec(&mut pos)?,
-            u_z: read_vec(&mut pos)?,
-            b_z: read_vec(&mut pos)?,
-            w_r: read_vec(&mut pos)?,
-            u_r: read_vec(&mut pos)?,
-            b_r: read_vec(&mut pos)?,
-            w_n: read_vec(&mut pos)?,
-            u_n: read_vec(&mut pos)?,
-            b_n: read_vec(&mut pos)?,
+            l1: GruLayer {
+                h_dim: hidden_dim,
+                w_z: read_vec(&mut pos)?, u_z: read_vec(&mut pos)?, b_z: read_vec(&mut pos)?,
+                w_r: read_vec(&mut pos)?, u_r: read_vec(&mut pos)?, b_r: read_vec(&mut pos)?,
+                w_n: read_vec(&mut pos)?, u_n: read_vec(&mut pos)?, b_n: read_vec(&mut pos)?,
+            },
+            l2: GruLayer {
+                h_dim: hidden_dim,
+                w_z: read_vec(&mut pos)?, u_z: read_vec(&mut pos)?, b_z: read_vec(&mut pos)?,
+                w_r: read_vec(&mut pos)?, u_r: read_vec(&mut pos)?, b_r: read_vec(&mut pos)?,
+                w_n: read_vec(&mut pos)?, u_n: read_vec(&mut pos)?, b_n: read_vec(&mut pos)?,
+            },
             w_out: read_vec(&mut pos)?,
             b_out: read_vec(&mut pos)?,
         };
@@ -287,7 +358,7 @@ impl GruModel {
 }
 
 struct WasmState {
-    model: GruModel,
+    model: DeepGruModel,
     vocab: Vocab,
 }
 
@@ -311,7 +382,7 @@ pub extern "C" fn wasm_dealloc(ptr: *mut u8, size: usize) {
 #[no_mangle]
 pub extern "C" fn load_model_bin(ptr: *const u8, len: usize) -> i32 {
     let bytes = unsafe { slice::from_raw_parts(ptr, len) };
-    match GruModel::from_bytes(bytes) {
+    match DeepGruModel::from_bytes(bytes) {
         Some((model, vocab)) => {
             let count = model.param_count() as i32;
             let mut guard = STATE.lock().unwrap();
@@ -339,12 +410,12 @@ pub extern "C" fn generate_reply(
 ) -> usize {
     let prompt_bytes = unsafe { slice::from_raw_parts(prompt_ptr, prompt_len) };
     let prompt_str = std::str::from_utf8(prompt_bytes).unwrap_or("");
-    let full_prompt = format!("<S>{}<C>", prompt_str.to_lowercase());
+    let full_prompt = format!("<S>{}<C>", prompt_str);
 
     let guard = STATE.lock().unwrap();
     if let Some(state) = guard.as_ref() {
         let mut rng = Rng::new(seed as u64 ^ 0x9E3779B97F4A7C15);
-        let reply = state.model.generate(&state.vocab, &full_prompt, temp, 150, &mut rng);
+        let reply = state.model.generate(&state.vocab, &full_prompt, temp, 40, &mut rng);
         let reply_bytes = reply.as_bytes();
         let copy_len = reply_bytes.len().min(out_max);
         unsafe {
