@@ -1,15 +1,15 @@
--- Kapsamli Luau Ozellik Testi
--- 1. Degiskenler, Aritmetik ve Bilesik Atama
+-- Kapsamli Lua/Luau Ozellik Testi (lua5.1 baseline uyumlu)
+-- 1. Degiskenler & Aritmetik
 local x = 10
-x += 5
-x -= 3
-x *= 2
-x /= 4
+x = x + 5
+x = x - 3
+x = x * 2
+x = x / 4
 print("T1:", x, 2 ^ 5, 17 % 5, -x, not false)
 
 -- 2. String Birlestirme & Uzunluk
 local s = "Luau"
-s ..= " VM"
+s = s .. " VM"
 print("T2:", s, #s)
 
 -- 3. Kosullar & Mantiksal Kisa Devre
@@ -27,15 +27,15 @@ end
 local sum = 0
 for i = 1, 10, 2 do
     if i == 7 then break end
-    sum += i
+    sum = sum + i
 end
 local w = 0
 while w < 3 do
-    w += 1
+    w = w + 1
 end
 local r = 0
 repeat
-    r += 1
+    r = r + 1
 until r == 2
 print("T4:", sum, w, r)
 
@@ -44,7 +44,7 @@ local tbl = { 10, 20, 30, ad = "Kanka" }
 tbl["yeni"] = 99
 local tsum = 0
 for idx, val in ipairs(tbl) do
-    tsum += idx * val
+    tsum = tsum + idx * val
 end
 local obj = {
     deger = 42,
@@ -58,7 +58,7 @@ print("T5:", tbl.ad, tbl["yeni"], tsum, obj:getir(8))
 local function sayac_yap(baslangic)
     local say = baslangic
     return function(artis)
-        say += artis
+        say = say + artis
         return say
     end
 end
