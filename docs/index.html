@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Saf Rust Mini-LLM | Kanka Sohbet</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-2: #334155;
+      --accent: #f97316;
+      --accent-soft: rgba(249, 115, 22, 0.15);
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --user-bubble: #2563eb;
+      --bot-bubble: #1e293b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      padding: 14px 16px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--surface-2);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+    .title-group h1 {
+      font-size: 16px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .badge {
+      font-size: 11px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+    .stats {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .temp-box {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      font-size: 12px;
+      color: var(--muted);
+      min-width: 110px;
+    }
+    .temp-box input[type="range"] {
+      width: 105px;
+      accent-color: var(--accent);
+      margin-top: 4px;
+    }
+    #chat {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .msg {
+      max-width: 82%;
+      padding: 10px 14px;
+      border-radius: 16px;
+      font-size: 15px;
+      line-height: 1.45;
+      word-wrap: break-word;
+    }
+    .msg.user {
+      align-self: flex-end;
+      background: var(--user-bubble);
+      border-bottom-right-radius: 4px;
+    }
+    .msg.bot {
+      align-self: flex-start;
+      background: var(--bot-bubble);
+      border: 1px solid var(--surface-2);
+      border-bottom-left-radius: 4px;
+    }
+    .msg.sys {
+      align-self: center;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      text-align: center;
+      padding: 4px 8px;
+    }
+    .chips {
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+      padding: 8px 12px;
+      background: var(--bg);
+      border-top: 1px solid var(--surface);
+      -webkit-overflow-scrolling: touch;
+    }
+    .chips::-webkit-scrollbar { display: none; }
+    .chip {
+      white-space: nowrap;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--surface-2);
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .chip:active { background: var(--surface-2); }
+    form {
+      display: flex;
+      gap: 8px;
+      padding: 10px 12px;
+      background: var(--surface);
+      border-top: 1px solid var(--surface-2);
+    }
+    input[type="text"] {
+      flex: 1;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--surface-2);
+      border-radius: 22px;
+      padding: 11px 16px;
+      font-size: 15px;
+      outline: none;
+    }
+    input[type="text"]:focus { border-color: var(--accent); }
+    button {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 22px;
+      padding: 0 18px;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="title-group">
+      <h1>Mini-LLM <span class="badge">Saf Rust WASM</span></h1>
+      <div class="stats" id="status">Model yükleniyor...</div>
+    </div>
+    <div class="temp-box">
+      <span>Temp: <strong id="tempVal">0.60</strong></span>
+      <input type="range" id="tempSlider" min="0.1" max="1.5" step="0.05" value="0.60" />
+    </div>
+  </header>
+
+  <main id="chat">
+    <div class="msg sys">GitHub Actions ile eğitilen ~100K parametreli Saf Rust GRU modeli tarayıcında çalışıyor.</div>
+  </main>
+
+  <div class="chips">
+    <button type="button" class="chip">merhaba kanka nasılsın</button>
+    <button type="button" class="chip">kahve içelim mi</button>
+    <button type="button" class="chip">rust dili nasıl</button>
+    <button type="button" class="chip">film önerir misin</button>
+    <button type="button" class="chip">çok yoruldum kanka</button>
+  </div>
+
+  <form id="chatForm">
+    <input type="text" id="promptInput" placeholder="Kanka'ya bir şey yaz..." autocomplete="off" disabled />
+    <button type="submit" id="sendBtn" disabled>Gönder</button>
+  </form>
+
+  <script>
+    const chatEl = document.getElementById('chat');
+    const statusEl = document.getElementById('status');
+    const tempSlider = document.getElementById('tempSlider');
+    const tempVal = document.getElementById('tempVal');
+    const promptInput = document.getElementById('promptInput');
+    const sendBtn = document.getElementById('sendBtn');
+    const chatForm = document.getElementById('chatForm');
+
+    let wasm = null;
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+
+    tempSlider.addEventListener('input', () => {
+      tempVal.textContent = parseFloat(tempSlider.value).toFixed(2);
+    });
+
+    function addMsg(text, cls) {
+      const div = document.createElement('div');
+      div.className = 'msg ' + cls;
+      div.textContent = text;
+      chatEl.appendChild(div);
+      chatEl.scrollTop = chatEl.scrollHeight;
+    }
+
+    async function init() {
+      try {
+        const [wasmResp, modelResp] = await Promise.all([
+          fetch('mini_llm.wasm'),
+          fetch('model.bin')
+        ]);
+        if (!wasmResp.ok || !modelResp.ok) {
+          throw new Error('WASM veya model.bin bulunamadı');
+        }
+        const [wasmBytes, modelBytes] = await Promise.all([
+          wasmResp.arrayBuffer(),
+          modelResp.arrayBuffer()
+        ]);
+
+        const result = await WebAssembly.instantiate(wasmBytes, {});
+        wasm = result.instance.exports;
+
+        const mArr = new Uint8Array(modelBytes);
+        const mPtr = wasm.wasm_alloc(mArr.length);
+        new Uint8Array(wasm.memory.buffer, mPtr, mArr.length).set(mArr);
+        const paramCount = wasm.load_model_bin(mPtr, mArr.length);
+        wasm.wasm_dealloc(mPtr, mArr.length);
+
+        if (paramCount < 0) throw new Error('model.bin geçersiz');
+        const vocabSize = wasm.get_vocab_size();
+        statusEl.textContent = `${paramCount.toLocaleString('tr-TR')} parametre · V=${vocabSize}`;
+        promptInput.disabled = false;
+        sendBtn.disabled = false;
+        addMsg('Selam kanka! Hazırım, istediğini sorabilirsin.', 'bot');
+      } catch (err) {
+        statusEl.textContent = 'Yükleme hatası: ' + err.message;
+        addMsg('Model yüklenemedi. GitHub Actions derlemesinin tamamlandığından emin ol.', 'sys');
+      }
+    }
+
+    function ask(text) {
+      if (!wasm || !text.trim()) return;
+      addMsg(text, 'user');
+
+      const pBytes = encoder.encode(text.trim());
+      const pPtr = wasm.wasm_alloc(pBytes.length);
+      new Uint8Array(wasm.memory.buffer, pPtr, pBytes.length).set(pBytes);
+
+      const outMax = 512;
+      const outPtr = wasm.wasm_alloc(outMax);
+      const seed = Math.floor(Math.random() * 0xFFFFFFFF);
+      const temp = parseFloat(tempSlider.value);
+
+      const outLen = wasm.generate_reply(pPtr, pBytes.length, temp, seed, outPtr, outMax);
+      const replyBytes = new Uint8Array(wasm.memory.buffer, outPtr, outLen);
+      const reply = decoder.decode(replyBytes);
+
+      wasm.wasm_dealloc(pPtr, pBytes.length);
+      wasm.wasm_dealloc(outPtr, outMax);
+
+      addMsg(reply || '...', 'bot');
+    }
+
+    chatForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const val = promptInput.value;
+      promptInput.value = '';
+      ask(val);
+    });
+
+    document.querySelectorAll('.chip').forEach(btn => {
+      btn.addEventListener('click', () => ask(btn.textContent));
+    });
+
+    init();
+  </script>
+</body>
+</html>
