@@ -1,8 +1,7 @@
-# All-in-One Multi-Tool (Web + Python CLI)
+# Mini Video Duvar Kağıdı (Düşük RAM)
 
-GitHub Pages üzerinde çalışan tarayıcı içi **Multi-Tool** web sitesi ve tam özellikli `multi_tool.py` CLI aracı.
-
-## Kurulum (GitHub Pages)
-1. ZIP'i açıp tüm dosyaları (`.github/` dahil) yeni bir GitHub reposuna yükleyin.
-2. **Settings → Pages → Build and deployment → Source** ayarını **GitHub Actions** yapın.
-3. Yayınlanan linkten web araçlarını doğrudan kullanabilir veya siteden `multi_tool.py` dosyasını indirebilirsiniz.
+## GitHub Actions ile Otomatik APK Derleme
+Bu arşiv, doğrudan depo kök dizinine çıkarılacak şekilde yapılandırılmıştır (`.github/workflows/build-apk.yml` dahildir).
+1. ZIP'i `unzip.github.io` üzerinden yeni bir GitHub deposuna aktarın.
+2. GitHub deponuzda **Actions** sekmesine girin; derleme otomatik başlar (başlamazsa **Build Android APK > Run workflow** tıklayın).
+3. İşlem bitince sayfanın altındaki **Artifacts > MiniVideoDuvarKagidi-APK** bağlantısından `app-debug.apk` dosyasını indirip telefonunuza kurun.
